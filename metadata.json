@@ -1,0 +1,6 @@
+{
+  "name": "Lasagna Hunt",
+  "description": "A 20-level side-scrolling platformer through a Tuscan kitchen and a medieval stone convent, featuring cobalt ceramic pinecone vases and metallic handcuffs.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

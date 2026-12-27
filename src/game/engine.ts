@@ -1,10 +1,13 @@
 import { GameAudio } from './audio';
 import {
+  BROKEN_CLUES,
   CANVAS_HEIGHT,
   CANVAS_WIDTH,
   Collectible,
   Enemy,
   FloatingText,
+  FollowerState,
+  FriendClue,
   GameSnapshot,
   GameState,
   LEVELS,
@@ -14,6 +17,7 @@ import {
   STORAGE_KEY,
   SavePayload,
   Shot,
+  WorldId,
   getEnemyAltitude,
   getEnemyHeight,
   getSolids,
@@ -65,13 +69,19 @@ export class LasagnaGameEngine {
   private stompCombo = 0;
   private wasGrounded = false;
 
-  private introWorld: 'kitchen' | 'forbidden' = 'kitchen';
+  private introWorld: WorldId = 'kitchen';
   private introTime = 0;
   private introCuePlayed = 0;
 
-  private endingWorld: 'kitchen' | 'forbidden' = 'kitchen';
+  private endingWorld: WorldId = 'kitchen';
   private endingTime = 0;
   private endingCuePlayed = 0;
+
+  private clueTime = 0;
+  private activeClue: FriendClue | undefined;
+
+  private trail: { x: number; y: number; f: number; g: boolean; moving: boolean }[] = [];
+  private follower: FollowerState | null = null;
   private pendingTimers: number[] = [];
 
   private rafId: number | null = null;
@@ -224,6 +234,10 @@ export class LasagnaGameEngine {
       }
       return;
     }
+    if (this.state === 'clue') {
+      this.skipClue();
+      return;
+    }
     if (this.state === 'intro') {
       this.skipIntro();
       return;
@@ -233,22 +247,18 @@ export class LasagnaGameEngine {
       return;
     }
     if (this.state === 'start') {
-      this.startWorld(this.lv > 9 ? 'forbidden' : 'kitchen');
+      this.startWorld(this.lv >= 20 ? 'broken' : this.lv > 9 ? 'forbidden' : 'kitchen');
       return;
     }
     if (this.state === 'over') {
       this.lives = 3;
-      this.loadLevel(false); // keep levelDeaths so the bar tracks total deaths on this level!
+      this.loadLevel(false); // keep levelDeaths so the counter tracks total deaths on this level!
       this.state = 'play';
       this.emitSnapshot();
       return;
     }
     if (this.state === 'win') {
-      if (this.endingWorld === 'kitchen') {
-        this.startWorld('forbidden');
-      } else {
-        this.startWorld('kitchen');
-      }
+      this.continueAfterEnding();
     }
   }
 
@@ -256,22 +266,25 @@ export class LasagnaGameEngine {
     this.startWorld('kitchen');
   }
 
-  public startWorld(world: 'kitchen' | 'forbidden'): void {
+  public startWorld(world: WorldId): void {
     this.clearPendingTimers();
     this.audio.start();
     this.introWorld = world;
-    this.lv = world === 'forbidden' ? 10 : 0;
+    this.lv = world === 'broken' ? 20 : world === 'forbidden' ? 10 : 0;
     this.lives = 3;
     this.ammo = MAX_AMMO;
     this.levelDeaths = 0;
     this.introTime = 0;
     this.introCuePlayed = 0;
+    this.activeClue = undefined;
     this.enemies = [];
     this.collectibles = [];
     this.shots = [];
     this.playerShots = [];
     this.particles = [];
     this.floatingTexts = [];
+    this.follower = null;
+    this.trail = [];
     this.hitstop = 0;
     this.shake = 0;
     this.state = 'intro';
@@ -281,8 +294,18 @@ export class LasagnaGameEngine {
   public skipIntro(): void {
     if (this.state !== 'intro') return;
     this.clearPendingTimers();
-    this.lv = this.introWorld === 'forbidden' ? 10 : 0;
+    this.lv = this.introWorld === 'broken' ? 20 : this.introWorld === 'forbidden' ? 10 : 0;
     this.lives = 3;
+    this.loadLevel();
+    this.state = 'play';
+    this.emitSnapshot();
+  }
+
+  public skipClue(): void {
+    if (this.state !== 'clue') return;
+    this.clearPendingTimers();
+    this.activeClue = undefined;
+    this.lv = Math.min(29, this.lv + 1);
     this.loadLevel();
     this.state = 'play';
     this.emitSnapshot();
@@ -298,6 +321,8 @@ export class LasagnaGameEngine {
   public continueAfterEnding(): void {
     if (this.endingWorld === 'kitchen') {
       this.startWorld('forbidden');
+    } else if (this.endingWorld === 'forbidden') {
+      this.startWorld('broken');
     } else {
       this.startWorld('kitchen');
     }
@@ -308,10 +333,13 @@ export class LasagnaGameEngine {
   }
 
   public serialize(): string | null {
-    if (!['play', 'clear', 'ending', 'entra'].includes(this.state)) return null;
-    const isClear = this.state === 'clear' || (this.state === 'ending' && this.endingWorld === 'kitchen');
+    if (!['play', 'clear', 'clue', 'ending', 'entra'].includes(this.state)) return null;
+    const isClear =
+      this.state === 'clear' ||
+      this.state === 'clue' ||
+      (this.state === 'ending' && this.endingWorld !== 'broken');
     const payload: SavePayload = isClear
-      ? { lv: Math.min(19, this.lv + 1), lives: this.lives, prese: [] }
+      ? { lv: Math.min(29, this.lv + 1), lives: this.lives, prese: [] }
       : {
           lv: this.lv,
           lives: this.lives,
@@ -376,7 +404,15 @@ export class LasagnaGameEngine {
   }
 
   private isFinale(): boolean {
-    return this.lv === 9 || this.lv === 19;
+    return this.lv === 9 || this.lv === 19 || this.lv === 29;
+  }
+
+  private isBroken(): boolean {
+    return this.lv >= 20;
+  }
+
+  private isValLeading(): boolean {
+    return this.lv >= 20 && (this.lv - 20) % 2 === 0;
   }
 
   private isFreed(): boolean {
@@ -404,8 +440,9 @@ export class LasagnaGameEngine {
 
     this.enemies = d.n.map((a, idx) => {
       const kind = a[3];
-      // Regular enemies defeated in a single stomp (or single shot!)
-      const baseSpeed = 1.65 + this.lv * 0.085 + (kind === 1 ? 0.55 : kind === 2 ? 0.45 : 0);
+      // Regular enemies defeated in a single stomp (or single shot!) with balanced speed curve
+      const lvFactor = Math.min(this.lv, 18) * 0.055;
+      const baseSpeed = 1.32 + lvFactor + (kind === 1 || kind === 6 ? 0.32 : kind === 2 || kind === 7 ? 0.28 : 0);
       return {
         x: a[0],
         a: a[1],
@@ -428,42 +465,68 @@ export class LasagnaGameEngine {
         a: E - 430,
         b: E - 185,
         f: 3,
-        v: 2.45,
+        v: 2.15,
         g: 1,
         hp: 3,
         maxHp: 3,
         jumpY: 0,
         vy: 0,
-        jumpTimer: 120,
+        jumpTimer: 128,
       });
     }
     if (this.lv === 19) {
-      // Forbidden Finale: 3 hopping Nun guards (1 hit each) + Cardinal Boss (3 hits!)
-      for (let i = 0; i < 3; i++) {
-        this.enemies.push({
-          x: E - 420 + i * 56,
-          a: E - 455,
-          b: E - 185,
-          f: 1,
-          v: (i % 2 === 0 ? 1 : -1) * (2.1 + i * 0.35),
-          g: 1,
-          hp: 1,
-          maxHp: 1,
-          phase: i * 1.9,
-        });
-      }
+      // Forbidden Finale: 1 hopping Nun guard (1 hit) + Cardinal Boss (3 hits!) — max 2 on arena
+      this.enemies.push({
+        x: E - 420,
+        a: E - 455,
+        b: E - 185,
+        f: 1,
+        v: 1.85,
+        g: 1,
+        hp: 1,
+        maxHp: 1,
+        phase: 0.7,
+      });
       this.enemies.push({
         x: E - 265,
         a: E - 445,
         b: E - 185,
         f: 4,
-        v: 2.35,
+        v: 2.05,
         g: 1,
         hp: 3,
         maxHp: 3,
         jumpY: 0,
         vy: 0,
-        jumpTimer: 105,
+        jumpTimer: 118,
+      });
+    }
+
+    if (this.lv === 29) {
+      // Broken World Finale: 1 Rogue Bug minion (1 hit) + TOOPSTEEP Spy Boss (3 hits!)
+      this.enemies.push({
+        x: E - 430,
+        a: E - 485,
+        b: E - 185,
+        f: 6,
+        v: 1.95,
+        g: 1,
+        hp: 1,
+        maxHp: 1,
+        phase: 1.1,
+      });
+      this.enemies.push({
+        x: E - 285,
+        a: E - 480,
+        b: E - 185,
+        f: 8,
+        v: 2.15,
+        g: 1,
+        hp: 3,
+        maxHp: 3,
+        jumpY: 0,
+        vy: 0,
+        jumpTimer: 116,
       });
     }
 
@@ -498,6 +561,29 @@ export class LasagnaGameEngine {
     this.stompCombo = 0;
     this.wasGrounded = false;
     this.airJumpsLeft = (this.lv + 1) % 2 === 1 ? 1 : 0;
+
+    // Initialize duo companion trailing behind the leader in Broken World (21-30)
+    if (this.isBroken()) {
+      const fx = Math.max(8, spawnX - 36);
+      this.trail = Array.from({ length: 12 }, () => ({
+        x: fx,
+        y: 320,
+        f: 1,
+        g: true,
+        moving: false,
+      }));
+      this.follower = {
+        x: fx,
+        y: 320,
+        f: 1,
+        g: true,
+        moving: false,
+        isVal: !this.isValLeading(),
+      };
+    } else {
+      this.trail = [];
+      this.follower = null;
+    }
   }
 
   private isOddLevel(): boolean {
@@ -575,14 +661,18 @@ export class LasagnaGameEngine {
 
   private triggerEndingCutscene(): void {
     this.clearPendingTimers();
-    this.endingWorld = this.lv === 19 ? 'forbidden' : 'kitchen';
+    this.endingWorld = this.lv === 29 ? 'broken' : this.lv === 19 ? 'forbidden' : 'kitchen';
     this.endingTime = 0;
     this.endingCuePlayed = 0;
     this.state = 'ending';
     this.shots = [];
     this.safe = 0;
-    // Warm celebratory chord swell
-    const chord = this.endingWorld === 'forbidden' ? [293.66, 349.23, 440, 523.25, 659.25] : [261.63, 329.63, 392, 493.88, 523.25];
+    const chord =
+      this.endingWorld === 'broken'
+        ? [220, 261.63, 329.63, 440, 523.25]
+        : this.endingWorld === 'forbidden'
+          ? [293.66, 349.23, 440, 523.25, 659.25]
+          : [261.63, 329.63, 392, 493.88, 523.25];
     chord.forEach((f, idx) => {
       this.scheduleNote(idx * 160, f, 0.75, 'sine', 0.085);
     });
@@ -617,10 +707,36 @@ export class LasagnaGameEngine {
       return;
     }
 
+    if (this.state === 'clue') {
+      this.tick++;
+      this.clueTime += 1 / 60;
+      return;
+    }
+
     if (this.state === 'intro') {
       this.tick++;
       this.introTime += 1 / 60;
-      const isForbidden = this.introWorld === 'forbidden';
+      const world = this.introWorld;
+      if (world === 'broken') {
+        if (this.introCuePlayed < 1 && this.introTime >= 2.2) {
+          this.introCuePlayed = 1;
+          this.audio.note(420, 0.16, 'square', 0.07);
+        } else if (this.introCuePlayed < 2 && this.introTime >= 4.4) {
+          this.introCuePlayed = 2;
+          this.audio.note(130, 0.35, 'sawtooth', 0.1);
+          this.audio.note(720, 0.14, 'triangle', 0.08);
+          this.shake = 10;
+        } else if (this.introCuePlayed < 3 && this.introTime >= 7.2) {
+          this.introCuePlayed = 3;
+          this.audio.note(523.25, 0.2, 'triangle', 0.07);
+        }
+        if (this.introTime >= 13.8) {
+          this.skipIntro();
+        }
+        return;
+      }
+
+      const isForbidden = world === 'forbidden';
       const grabAt = isForbidden ? 5.0 : 8.5;
       const chaseAt = isForbidden ? 7.6 : 10.6;
       const endAt = isForbidden ? 9.6 : 12.4;
@@ -650,19 +766,24 @@ export class LasagnaGameEngine {
       this.tick++;
       this.endingTime += 1 / 60;
       const isForbidden = this.endingWorld === 'forbidden';
-      const climaxAt = isForbidden ? 4.4 : 4.2;
-      const endAt = isForbidden ? 11.8 : 10.6;
+      const isBrokenEnd = this.endingWorld === 'broken';
+      const climaxAt = isBrokenEnd ? 4.0 : isForbidden ? 4.4 : 4.2;
+      const endAt = isBrokenEnd ? 12.4 : isForbidden ? 11.8 : 10.6;
 
       if (this.endingCuePlayed < 1 && this.endingTime >= 1.4) {
         this.endingCuePlayed = 1;
-        this.audio.note(isForbidden ? 349.23 : 392.0, 0.45, 'sine', 0.07);
+        this.audio.note(isBrokenEnd ? 440 : isForbidden ? 349.23 : 392.0, 0.45, 'sine', 0.07);
       } else if (this.endingCuePlayed < 2 && this.endingTime >= climaxAt) {
         this.endingCuePlayed = 2;
-        const notes = isForbidden ? [440, 523.25, 659.25, 880] : [523.25, 659.25, 783.99];
-        notes.forEach((f, idx) => this.scheduleNote(idx * 180, f, 0.9, 'sine', 0.08));
+        const notes = isBrokenEnd
+          ? [329.63, 440, 523.25, 659.25, 880]
+          : isForbidden
+            ? [440, 523.25, 659.25, 880]
+            : [523.25, 659.25, 783.99];
+        notes.forEach((f, idx) => this.scheduleNote(idx * 150, f, 0.85, 'sine', 0.08));
       } else if (this.endingCuePlayed < 3 && this.endingTime >= climaxAt + 2.8) {
         this.endingCuePlayed = 3;
-        this.audio.note(isForbidden ? 659.25 : 783.99, 1.0, 'triangle', 0.065);
+        this.audio.note(isBrokenEnd ? 880 : isForbidden ? 659.25 : 783.99, 1.0, 'triangle', 0.065);
       }
       if (this.endingTime >= endAt) {
         this.skipEnding();
@@ -678,8 +799,20 @@ export class LasagnaGameEngine {
     if (this.state === 'entra') {
       this.tick++;
       this.player.x += 1.45;
+      if (this.follower) {
+        this.follower.x += 1.45;
+        this.follower.moving = true;
+      }
       if (--this.wait <= 0) {
-        if (this.lv === 19) {
+        const clue = BROKEN_CLUES[this.lv];
+        if (clue) {
+          this.activeClue = clue;
+          this.clueTime = 0;
+          this.state = 'clue';
+          this.audio.note(523.25, 0.2, 'triangle', 0.09);
+          this.scheduleNote(140, 659.25, 0.25, 'sine', 0.08);
+          this.emitSnapshot();
+        } else if (this.lv === 19 || this.lv === 29) {
           this.triggerEndingCutscene();
         } else {
           this.state = 'clear';
@@ -806,6 +939,32 @@ export class LasagnaGameEngine {
 
     if (this.safe > 0) this.safe--;
 
+    // Smooth companion follow trail in Broken World (21-30)
+    if (this.isBroken() && this.follower) {
+      const moved = Math.abs(p.vx) > 0.25 || !p.g;
+      if (moved) {
+        this.trail.push({ x: p.x, y: p.y, f: p.f, g: p.g, moving: true });
+        if (this.trail.length > 12) {
+          this.trail.shift();
+        }
+        const target = this.trail[0];
+        this.follower.x = target.x - p.f * 10;
+        this.follower.y = target.y;
+        this.follower.f = target.f;
+        this.follower.g = target.g;
+        this.follower.moving = true;
+      } else {
+        // Settle softly ~34px behind the leader
+        const settleX = Math.max(4, p.x - p.f * 34);
+        this.follower.x += (settleX - this.follower.x) * 0.14;
+        this.follower.y += (p.y - this.follower.y) * 0.18;
+        this.follower.f = p.f;
+        this.follower.g = p.g;
+        this.follower.moving = Math.abs(settleX - this.follower.x) > 1.8;
+      }
+      this.follower.isVal = !this.isValLeading();
+    }
+
     if (this.cpIndex < 1 && p.x >= d.cp) {
       this.cpIndex = 1;
       this.check = true;
@@ -831,13 +990,13 @@ export class LasagnaGameEngine {
         continue;
       }
 
-      const isBoss = e.f === 3 || e.f === 4;
+      const isBoss = e.f === 3 || e.f === 4 || e.f === 8;
       const distX = p.x - e.x;
       const absDist = Math.abs(distX);
 
-      // Dynamic aggro lunge when player is close & on same side
-      e.aggro = !isBoss && absDist < 230 && Math.sign(distX) === Math.sign(e.v);
-      const moveFactor = e.aggro ? 1.48 : 1;
+      // Gentle aggro lunge when player is close & on same side
+      e.aggro = !isBoss && absDist < 185 && Math.sign(distX) === Math.sign(e.v);
+      const moveFactor = e.aggro ? 1.24 : 1;
 
       e.x += e.v * moveFactor;
       // Bug fix: strictly clamp & flip speed sign so enraged enemies never vibrate out-of-bounds
@@ -890,7 +1049,7 @@ export class LasagnaGameEngine {
         if (this.tick % fireEvery === 0 && absDist < 600) {
           const dir = p.x < e.x ? -1 : 1;
           const projSpd = enraged ? 5.3 : 4.2;
-          const kind = e.f === 4 ? 'bolt' : 'cream';
+          const kind = e.f === 8 ? 'error' : e.f === 4 ? 'bolt' : 'cream';
           this.shots.push({
             x: e.x + 22,
             y: 348 - (e.jumpY || 0),
@@ -912,24 +1071,29 @@ export class LasagnaGameEngine {
             });
           }
         }
-      } else if (e.f === 2 && (this.lv >= 5 || this.lv >= 10) && this.tick % 135 === 0 && absDist < 360) {
-        // Tough mid/late-world flying enemies drop occasional slow threat orbs
+      } else if (
+        (e.f === 2 || e.f === 7) &&
+        (this.lv >= 6 || this.lv >= 10) &&
+        this.tick % 185 === 0 &&
+        absDist < 340
+      ) {
+        // Tough flying enemies drop occasional slow threat orbs
         this.shots.push({
           x: e.x + 15,
           y: 356 - getEnemyAltitude(e, this.tick),
           v: p.x < e.x ? -2.9 : 2.9,
           t: 110,
           r: 7,
-          kind: this.lv >= 10 ? 'bolt' : 'cream',
+          kind: e.f === 7 ? 'error' : this.lv >= 10 ? 'bolt' : 'cream',
         });
       }
 
       const h = getEnemyHeight(e);
       const top = 380 - h - getEnemyAltitude(e, this.tick);
-      const w = isBoss ? 44 : 30;
+      const w = isBoss ? 46 : 30;
       if (!e.i && p.x + 28 > e.x && p.x < e.x + w && p.y + 60 > top && p.y < top + h) {
         // Bug fix: fair generous stomp window even when hopping enemies rise upward
-        const stompAllowance = top + (e.f === 1 ? 34 : 30);
+        const stompAllowance = top + (e.f === 1 || e.f === 6 ? 34 : 30);
         if (p.vy > 0 && (oldY + 60 <= stompAllowance || p.y + 60 - p.vy <= stompAllowance)) {
           this.stompCombo++;
           if (this.isOddLevel()) {
@@ -1022,10 +1186,10 @@ export class LasagnaGameEngine {
 
       for (const e of this.enemies) {
         if (e.dead || e.i) continue;
-        const isBoss = e.f === 3 || e.f === 4;
+        const isBoss = e.f === 3 || e.f === 4 || e.f === 8;
         const h = getEnemyHeight(e);
         const top = 380 - h - getEnemyAltitude(e, this.tick);
-        const w = isBoss ? 44 : 30;
+        const w = isBoss ? 46 : 30;
         if (ps.x + ps.r > e.x && ps.x - ps.r < e.x + w && ps.y + ps.r > top && ps.y - ps.r < top + h) {
           ps.t = 0;
           this.hitstop = isBoss ? 4 : 2;
@@ -1060,26 +1224,28 @@ export class LasagnaGameEngine {
     // Collectibles
     this.collectibles.forEach((l, i) => {
       if (l.got) return;
-      const isBlueVase = this.lv >= 10 && i % 5 === 0;
-      const isPinkVase = this.lv >= 10 && (i % 5 === 3 || i % 5 === 4);
+      const isBlueVase = this.lv >= 10 && this.lv < 20 && i % 5 === 0;
+      const isPinkVase = this.lv >= 10 && this.lv < 20 && (i % 5 === 3 || i % 5 === 4);
       const topY = isBlueVase ? l.y - 30 : isPinkVase ? l.y - 22 : l.y - 4;
       if (p.x + 28 > l.x - 2 && p.x < l.x + 36 && p.y + 60 > topY && p.y < l.y + 26) {
         l.got = true;
         this.got++;
-        this.audio.note(988, 0.11, 'square', 0.072);
-        this.audio.note(1318, 0.15, 'sine', 0.05);
+        this.audio.note(this.lv >= 20 ? 1046.5 : 988, 0.11, 'square', 0.072);
+        this.audio.note(this.lv >= 20 ? 1568 : 1318, 0.15, 'sine', 0.05);
         const burstColor =
-          this.lv < 10
-            ? '#ffd254'
-            : i % 5 === 0
-              ? '#4b8aff'
-              : i % 5 === 1
-                ? '#e6edf7'
-                : i % 5 === 2
-                  ? '#ff4d4d'
-                  : i % 5 === 3
-                    ? '#ff7ec0'
-                    : '#e067a0';
+          this.lv >= 20
+            ? ['#38bdf8', '#22c55e', '#facc15', '#a855f7'][i % 4]
+            : this.lv < 10
+              ? '#ffd254'
+              : i % 5 === 0
+                ? '#4b8aff'
+                : i % 5 === 1
+                  ? '#e6edf7'
+                  : i % 5 === 2
+                    ? '#ff4d4d'
+                    : i % 5 === 3
+                      ? '#ff7ec0'
+                      : '#e067a0';
         this.spawnBurst(l.x + 17, isBlueVase || isPinkVase ? l.y - 2 : l.y + 10, burstColor, 14);
         this.spawnText(l.x + 17, topY - 4, `${this.got}/${this.collectibles.length}`, burstColor, 14);
         this.emitSnapshot();
@@ -1144,6 +1310,10 @@ export class LasagnaGameEngine {
       introTime: this.introTime,
       endingWorld: this.endingWorld,
       endingTime: this.endingTime,
+      leadChar: this.isValLeading() ? 'val' : 'joel',
+      follower: this.follower,
+      activeClue: this.activeClue,
+      clueTime: this.clueTime,
     });
     this.ctx.restore();
   }
@@ -1163,6 +1333,8 @@ export class LasagnaGameEngine {
       muted: this.audio.isMuted(),
       introWorld: this.introWorld,
       endingWorld: this.endingWorld,
+      leadChar: this.isValLeading() ? 'val' : 'joel',
+      activeClue: this.activeClue,
     });
   }
 }

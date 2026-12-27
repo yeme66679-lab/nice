@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { Maximize2, Minimize2, Skull, Volume2, VolumeX } from 'lucide-react';
-import { GameSnapshot } from './game/data';
+import { GameSnapshot, WorldId } from './game/data';
 import { ControlKey, LasagnaGameEngine } from './game/engine';
 
 const KEY_MAP: Record<string, ControlKey> = {
@@ -180,7 +180,7 @@ export default function App() {
     toggleMenu(false);
   };
 
-  const handleStartWorld = (world: 'kitchen' | 'forbidden') => {
+  const handleStartWorld = (world: WorldId) => {
     engineRef.current?.startWorld(world);
     toggleMenu(false);
   };
@@ -225,7 +225,9 @@ export default function App() {
     onPointerCancel: () => engineRef.current?.setKey(key, false),
   });
 
-  const isConvent = snapshot.lv > 9;
+  const isBroken = snapshot.lv >= 20;
+  const isConvent = snapshot.lv > 9 && snapshot.lv < 20;
+  const worldLabel = isBroken ? 'Broken World' : isConvent ? 'Forbidden World' : 'Kitchen World';
   const perkLabel = snapshot.wineShield
     ? 'Wine Shield active'
     : snapshot.hasDoubleJump
@@ -319,22 +321,29 @@ export default function App() {
       className={
         stackedMobile
           ? 'grid grid-cols-1 gap-2.5 sm:hidden pt-1'
-          : 'hidden sm:flex absolute inset-x-0 bottom-[10%] z-20 items-center justify-center gap-3 px-4'
+          : 'hidden sm:flex absolute inset-x-0 bottom-[8%] z-20 items-center justify-center gap-2.5 px-3 flex-wrap'
       }
     >
       <button
         type="button"
         onClick={() => handleStartWorld('kitchen')}
-        className="min-w-[200px] min-h-[58px] sm:min-h-[48px] px-5 py-3 rounded-xl border border-[#ffe08a]/75 bg-[#2b1f14]/92 hover:bg-[#3f2c1a] active:bg-[#523920] text-[#fff4d1] font-bold sm:font-semibold text-base shadow-lg transition-colors cursor-pointer touch-manipulation whitespace-nowrap"
+        className="min-w-[180px] min-h-[54px] sm:min-h-[44px] px-4 py-2.5 rounded-xl border border-[#ffe08a]/75 bg-[#2b1f14]/92 hover:bg-[#3f2c1a] active:bg-[#523920] text-[#fff4d1] font-bold sm:font-semibold text-sm sm:text-base shadow-lg transition-colors cursor-pointer touch-manipulation whitespace-nowrap"
       >
-        Kitchen World · 1–10
+        Kitchen · 1–10
       </button>
       <button
         type="button"
         onClick={() => handleStartWorld('forbidden')}
-        className="min-w-[200px] min-h-[58px] sm:min-h-[48px] px-5 py-3 rounded-xl border border-[#ff4d63]/80 bg-[#3d0a12]/94 hover:bg-[#5c101b] active:bg-[#781523] text-[#ffe8ec] font-bold sm:font-semibold text-base shadow-lg transition-colors cursor-pointer touch-manipulation whitespace-nowrap"
+        className="min-w-[180px] min-h-[54px] sm:min-h-[44px] px-4 py-2.5 rounded-xl border border-[#ff4d63]/80 bg-[#3d0a12]/94 hover:bg-[#5c101b] active:bg-[#781523] text-[#ffe8ec] font-bold sm:font-semibold text-sm sm:text-base shadow-lg transition-colors cursor-pointer touch-manipulation whitespace-nowrap"
       >
-        Forbidden World · 11–20
+        Forbidden · 11–20
+      </button>
+      <button
+        type="button"
+        onClick={() => handleStartWorld('broken')}
+        className="min-w-[180px] min-h-[54px] sm:min-h-[44px] px-4 py-2.5 rounded-xl border border-[#38bdf8]/85 bg-[#0a233d]/94 hover:bg-[#12365c] active:bg-[#1a4978] text-[#e0f2fe] font-bold sm:font-semibold text-sm sm:text-base shadow-lg transition-colors cursor-pointer touch-manipulation whitespace-nowrap"
+      >
+        Broken World · 21–30
       </button>
     </div>
   );
@@ -448,7 +457,20 @@ export default function App() {
             </button>
           )}
 
-          {/* Continue button during ending reunion / kiss cutscene */}
+          {/* Continue button during friend clue cutscene */}
+          {snapshot.state === 'clue' && !menuOpen && (
+            <button
+              type="button"
+              onClick={() => engineRef.current?.skipClue()}
+              className={`absolute top-2 z-20 px-4 py-1.5 min-h-[38px] rounded-md border border-[#38bdf8]/65 bg-[#082036]/90 hover:bg-[#0e3457] text-[#e0f2fe] text-xs font-semibold transition-colors cursor-pointer touch-manipulation whitespace-nowrap ${
+                fitScreen ? 'left-3' : 'right-3'
+              }`}
+            >
+              Continue
+            </button>
+          )}
+
+          {/* Continue button during ending cutscene */}
           {snapshot.state === 'ending' && !menuOpen && (
             <button
               type="button"
@@ -467,11 +489,13 @@ export default function App() {
               <button
                 type="button"
                 onClick={() => engineRef.current?.continueAfterEnding()}
-                className="min-w-[210px] min-h-[46px] px-5 py-2.5 rounded-lg border border-[#ff4d63]/75 bg-[#3d0a12]/92 hover:bg-[#5c101b] text-[#ffe8ec] font-semibold text-sm sm:text-base shadow-lg transition-colors cursor-pointer touch-manipulation whitespace-nowrap"
+                className="min-w-[210px] min-h-[46px] px-5 py-2.5 rounded-lg border border-[#38bdf8]/75 bg-[#0a233d]/94 hover:bg-[#12365c] text-[#e0f2fe] font-semibold text-sm sm:text-base shadow-lg transition-colors cursor-pointer touch-manipulation whitespace-nowrap"
               >
                 {snapshot.endingWorld === 'kitchen'
                   ? 'Enter Forbidden World · 11–20'
-                  : 'Play Again · Kitchen World'}
+                  : snapshot.endingWorld === 'forbidden'
+                    ? 'Enter Broken World · 21–30'
+                    : 'Play Again · Kitchen World'}
               </button>
               <button
                 type="button"
@@ -480,7 +504,9 @@ export default function App() {
               >
                 {snapshot.endingWorld === 'kitchen'
                   ? 'Replay Kitchen World'
-                  : 'Replay Forbidden World'}
+                  : snapshot.endingWorld === 'forbidden'
+                    ? 'Replay Forbidden World'
+                    : 'Replay Broken World'}
               </button>
             </div>
           )}
@@ -494,20 +520,27 @@ export default function App() {
 
         {/* Fit-to-Screen Start World buttons (guaranteed reachable & centered) */}
         {fitScreen && snapshot.state === 'start' && !menuOpen && (
-          <div className="sm:hidden fixed inset-x-4 bottom-6 z-40 flex flex-col gap-2.5">
+          <div className="sm:hidden fixed inset-x-4 bottom-6 z-40 flex flex-col gap-2">
             <button
               type="button"
               onClick={() => handleStartWorld('kitchen')}
-              className="w-full min-h-[48px] px-5 py-3 rounded-lg border border-[#ffe08a]/80 bg-[#2b1f14]/95 text-[#fff4d1] font-semibold text-base shadow-xl cursor-pointer touch-manipulation"
+              className="w-full min-h-[46px] px-5 py-2.5 rounded-lg border border-[#ffe08a]/80 bg-[#2b1f14]/95 text-[#fff4d1] font-semibold text-base shadow-xl cursor-pointer touch-manipulation"
             >
               Kitchen World · 1–10
             </button>
             <button
               type="button"
               onClick={() => handleStartWorld('forbidden')}
-              className="w-full min-h-[48px] px-5 py-3 rounded-lg border border-[#ff4d63]/85 bg-[#3d0a12]/95 text-[#ffe8ec] font-semibold text-base shadow-xl cursor-pointer touch-manipulation"
+              className="w-full min-h-[46px] px-5 py-2.5 rounded-lg border border-[#ff4d63]/85 bg-[#3d0a12]/95 text-[#ffe8ec] font-semibold text-base shadow-xl cursor-pointer touch-manipulation"
             >
               Forbidden World · 11–20
+            </button>
+            <button
+              type="button"
+              onClick={() => handleStartWorld('broken')}
+              className="w-full min-h-[46px] px-5 py-2.5 rounded-lg border border-[#38bdf8]/85 bg-[#0a233d]/95 text-[#e0f2fe] font-semibold text-base shadow-xl cursor-pointer touch-manipulation"
+            >
+              Broken World · 21–30
             </button>
           </div>
         )}
@@ -518,11 +551,13 @@ export default function App() {
             <button
               type="button"
               onClick={() => engineRef.current?.continueAfterEnding()}
-              className="w-full min-h-[48px] px-5 py-3 rounded-lg border border-[#ff4d63]/80 bg-[#3d0a12]/95 text-[#ffe8ec] font-semibold text-sm shadow-lg cursor-pointer touch-manipulation"
+              className="w-full min-h-[48px] px-5 py-3 rounded-lg border border-[#38bdf8]/80 bg-[#0a233d]/95 text-[#e0f2fe] font-semibold text-sm shadow-lg cursor-pointer touch-manipulation"
             >
               {snapshot.endingWorld === 'kitchen'
                 ? 'Enter Forbidden World · 11–20'
-                : 'Play Again · Kitchen World'}
+                : snapshot.endingWorld === 'forbidden'
+                  ? 'Enter Broken World · 21–30'
+                  : 'Play Again · Kitchen World'}
             </button>
             <button
               type="button"
@@ -531,7 +566,9 @@ export default function App() {
             >
               {snapshot.endingWorld === 'kitchen'
                 ? 'Replay Kitchen World'
-                : 'Replay Forbidden World'}
+                : snapshot.endingWorld === 'forbidden'
+                  ? 'Replay Forbidden World'
+                  : 'Replay Broken World'}
             </button>
           </div>
         )}
@@ -544,7 +581,8 @@ export default function App() {
           <div className="flex flex-wrap items-center justify-between gap-2 text-xs sm:text-sm text-[#9e98a8] pt-0.5">
             <p>Double-tap screen to fit · E / Z to shoot · Space to jump</p>
             <p className="tabular-nums">
-              {isConvent ? 'Forbidden World' : 'Kitchen World'} · Lv {snapshot.lv + 1}/20 ·{' '}
+              {worldLabel} · Lv {snapshot.lv + 1}/30
+              {isBroken ? ` · ${snapshot.leadChar === 'val' ? 'Val leads' : 'Joel leads'}` : ''} ·{' '}
               <span className={snapshot.wineShield ? 'text-[#ff99bb]' : 'text-[#ffe08a]'}>
                 {perkLabel}
               </span>{' '}
@@ -636,12 +674,12 @@ export default function App() {
               <p className="text-xs font-medium text-[#b9b4c2]">
                 Choose which world to start (sequential levels)
               </p>
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                 <button
                   type="button"
                   onClick={() => handleStartWorld('kitchen')}
                   className={`px-4 py-4 min-h-[68px] text-left rounded-xl border transition-colors cursor-pointer touch-manipulation ${
-                    !isConvent
+                    !isConvent && !isBroken
                       ? 'border-[#ffd97d] bg-[#ffd97d]/16 text-[#fff3cc]'
                       : 'border-white/15 bg-white/[0.04] text-[#f3f1ee] hover:bg-white/[0.1]'
                   }`}
@@ -663,7 +701,22 @@ export default function App() {
                 >
                   <div className="font-semibold text-base">Forbidden World</div>
                   <div className="text-xs text-[#ffb8c2] mt-0.5 tabular-nums">
-                    Levels 11–20 · 12 items · Cardinal cutscene
+                    Levels 11–20 · 12 items · Cardinal
+                  </div>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => handleStartWorld('broken')}
+                  className={`px-4 py-4 min-h-[68px] text-left rounded-xl border transition-colors cursor-pointer touch-manipulation ${
+                    isBroken
+                      ? 'border-[#38bdf8] bg-[#0c3559]/55 text-[#e0f2fe]'
+                      : 'border-[#38bdf8]/45 bg-[#082036]/45 text-[#bae6fd] hover:bg-[#0e3457]/60'
+                  }`}
+                >
+                  <div className="font-semibold text-base">Broken World</div>
+                  <div className="text-xs text-[#7dd3fc] mt-0.5 tabular-nums">
+                    Levels 21–30 · Joel &amp; Val duo
                   </div>
                 </button>
               </div>

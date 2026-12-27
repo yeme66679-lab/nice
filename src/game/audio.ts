@@ -90,6 +90,40 @@ const CONVENT_LEAD: (number | null)[] = [
   70, null, 69, null, 64, null, null, null,
 ];
 
+// Broken World progression (64 driving synthwave/trading-floor steps in A minor)
+const BROKEN_CHORDS: number[][] = [
+  [45, 52, 57, 60], // Am
+  [41, 48, 53, 57], // F
+  [43, 50, 55, 59], // G
+  [40, 47, 52, 56], // E7
+  [45, 52, 57, 64], // Am(add9)
+  [41, 48, 53, 60], // Fmaj
+  [38, 45, 50, 53], // Dm
+  [40, 47, 52, 55], // Em
+];
+
+const BROKEN_BASS: (number | null)[] = [
+  33, null, 33, 45, 33, null, 40, null,
+  29, null, 29, 41, 29, null, 36, null,
+  31, null, 31, 43, 31, null, 38, null,
+  28, null, 28, 40, 28, null, 35, 39,
+  33, null, 33, 45, 33, null, 40, null,
+  29, null, 29, 41, 29, null, 36, null,
+  26, null, 26, 38, 26, null, 33, null,
+  28, null, 31, null, 33, null, 35, null,
+];
+
+const BROKEN_LEAD: (number | null)[] = [
+  69, null, 72, 76, null, 74, 72, null,
+  69, null, 72, 77, null, 76, 72, null,
+  71, null, 74, 79, null, 77, 74, null,
+  68, null, 71, 76, null, 74, 71, null,
+  81, null, 79, 76, null, 74, 72, 76,
+  77, null, 76, 72, null, 69, 72, null,
+  74, null, 72, 69, null, 65, 69, null,
+  71, null, 74, 76, 79, null, 76, null,
+];
+
 export class GameAudio {
   private ac: AudioContext | null = null;
   private masterGain: GainNode | null = null;
@@ -100,7 +134,7 @@ export class GameAudio {
 
   private timer: number | null = null;
   private stepIndex = 0;
-  private currentMode: 'kitchen' | 'convent' = 'kitchen';
+  private currentMode: 'kitchen' | 'convent' | 'broken' = 'kitchen';
   private muted = false;
   private getLevel: () => number;
   private lastStepTime = 0;
@@ -262,20 +296,25 @@ export class GameAudio {
     if (this.timer !== null) {
       window.clearTimeout(this.timer);
     }
-    const mode: 'kitchen' | 'convent' = this.getLevel() > 9 ? 'convent' : 'kitchen';
+    const lv = this.getLevel();
+    const mode: 'kitchen' | 'convent' | 'broken' = lv >= 20 ? 'broken' : lv > 9 ? 'convent' : 'kitchen';
     if (mode !== this.currentMode) {
       this.currentMode = mode;
       this.stepIndex = 0;
       if (this.delayGain && this.ac) {
-        this.delayGain.gain.setTargetAtTime(mode === 'convent' ? 0.38 : 0.14, this.ac.currentTime, 0.2);
+        this.delayGain.gain.setTargetAtTime(
+          mode === 'convent' ? 0.38 : mode === 'broken' ? 0.28 : 0.14,
+          this.ac.currentTime,
+          0.2
+        );
       }
     }
 
-    // Kitchen: upbeat relaxed ~128 BPM eighth-notes (185ms w/ subtle swing)
-    // Convent: velvety slow ~66 BPM sensual sway (245ms w/ gentle swing)
+    // Kitchen: upbeat ~128 BPM | Convent: slow sensual ~66 BPM | Broken: crisp synthwave ~142 BPM
     const isOffbeat = this.stepIndex % 2 === 1;
-    const baseMs = mode === 'convent' ? 245 : 185;
-    const swingMs = mode === 'convent' ? (isOffbeat ? -22 : 22) : isOffbeat ? -14 : 14;
+    const baseMs = mode === 'convent' ? 245 : mode === 'broken' ? 162 : 185;
+    const swingMs =
+      mode === 'convent' ? (isOffbeat ? -22 : 22) : mode === 'broken' ? 0 : isOffbeat ? -14 : 14;
     const interval = baseMs + swingMs;
 
     this.timer = window.setTimeout(() => {
@@ -283,7 +322,9 @@ export class GameAudio {
         if (this.ac.state === 'running') {
           const now = performance.now();
           if (now - this.lastStepTime < 1500) {
-            if (mode === 'convent') {
+            if (mode === 'broken') {
+              this.playBrokenStep(this.stepIndex % 64);
+            } else if (mode === 'convent') {
               this.playConventStep(this.stepIndex % 64);
             } else {
               this.playKitchenStep(this.stepIndex % 64);
@@ -375,6 +416,40 @@ export class GameAudio {
     // Silky whispered jazz brush on beats 2 & 6
     if (beatInBar === 2 || beatInBar === 6) {
       this.playBrush(t, 0.04, 3000);
+    }
+  }
+
+  private playBrokenStep(step: number): void {
+    const ac = this.ac;
+    const bus = this.musicBus;
+    if (!ac || !bus) return;
+    const t = ac.currentTime + 0.015;
+    const bar = Math.floor(step / 8);
+    const beatInBar = step % 8;
+    const chord = BROKEN_CHORDS[bar];
+
+    // Fast cyber-trading arpeggio shimmer
+    const arpNote = chord[beatInBar % chord.length] + 12;
+    this.playPluck(midiToHz(arpNote), t, 0.16, 0.06, 3600, true);
+
+    // Driving synth bass
+    const bass = BROKEN_BASS[step];
+    if (bass !== null) {
+      this.playTone(midiToHz(bass), t, 0.22, 'sawtooth', 0.11, 520, false);
+      this.playTone(midiToHz(bass + 12), t, 0.18, 'triangle', 0.09, 1000, false);
+    }
+
+    // Crisp neon lead melody
+    const lead = BROKEN_LEAD[step];
+    if (lead !== null) {
+      this.playTone(midiToHz(lead), t, 0.24, 'square', 0.068, 2800, true);
+    }
+
+    // Tight electronic ticker hi-hat
+    if (beatInBar % 2 === 1) {
+      this.playBrush(t, 0.048, 6200);
+    } else if (beatInBar === 0 || beatInBar === 4) {
+      this.playTone(72, t, 0.09, 'sine', 0.16, 200, false);
     }
   }
 

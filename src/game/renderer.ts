@@ -6,12 +6,15 @@ import {
   Enemy,
   FRASI,
   FloatingText,
+  FollowerState,
+  FriendClue,
   GameState,
   LEVELS,
   Particle,
   Player,
   PlayerShot,
   Shot,
+  WorldId,
   getEnemyAltitude,
   getEnemyHeight,
   getSolids,
@@ -43,10 +46,14 @@ export interface RenderContextState {
   floatingTexts: FloatingText[];
   isFreed: boolean;
   isFinale: boolean;
-  introWorld?: 'kitchen' | 'forbidden';
+  introWorld?: WorldId;
   introTime: number;
-  endingWorld?: 'kitchen' | 'forbidden';
+  endingWorld?: WorldId;
   endingTime: number;
+  leadChar?: 'joel' | 'val';
+  follower?: FollowerState | null;
+  activeClue?: FriendClue;
+  clueTime?: number;
 }
 
 export class GameRenderer {
@@ -55,6 +62,7 @@ export class GameRenderer {
   private stonePattern: CanvasPattern | null = null;
   private kitchenWallCache: HTMLCanvasElement | null = null;
   private conventWallCache: HTMLCanvasElement | null = null;
+  private brokenWallCache: HTMLCanvasElement | null = null;
   private dustMotes: { x: number; y: number; r: number; s: number; p: number }[];
 
   constructor() {
@@ -358,21 +366,31 @@ export class GameRenderer {
       return;
     }
 
+    if (view.state === 'clue') {
+      this.drawClueCutscene(ctx, view);
+      return;
+    }
+
     if (view.state === 'ending') {
       this.drawEndingCutscene(ctx, view);
       return;
     }
 
+    const isBroken = view.lv >= 20;
+    const isConvent = view.lv > 9 && view.lv < 20;
+
     // 1. Background & architecture (ALWAYS in full vibrant color — no grayscale anywhere!)
     const parallax = (view.cam || 0) * 0.3;
-    if (view.lv > 9) {
+    if (isBroken) {
+      this.drawBrokenBackdrop(ctx, parallax, view.tick);
+    } else if (isConvent) {
       this.drawConventBackdrop(ctx, parallax, view.tick);
     } else {
       this.drawKitchenBackdrop(ctx, parallax, view.tick);
     }
 
-    // Floating dust motes / sunlit kitchen specks
-    this.drawAmbientMotes(ctx, view.lv > 9, view.tick);
+    // Floating dust motes / sunlit kitchen specks / cyber particles
+    this.drawAmbientMotes(ctx, isConvent, view.tick, isBroken);
 
     if (view.state !== 'start') {
       const d = LEVELS[view.lv];
@@ -382,17 +400,22 @@ export class GameRenderer {
       ctx.save();
       ctx.translate(-view.cam, 0);
 
+      // Level 30 boss-arena cheering balcony with Val + all 4 friends cheering Joel on!
+      if (view.lv === 29) {
+        this.drawCheeringBalcony(ctx, E - 360, view.tick, true);
+      }
+
       // Ground & platforms
       getSolids(view.lv, view.tick).forEach((s, idx) => {
-        this.drawSolid(ctx, s.x, s.y, s.w, s.h, s.axis, view.lv > 9, idx);
+        this.drawSolid(ctx, s.x, s.y, s.w, s.h, s.axis, isConvent, idx, isBroken);
       });
 
       // Bounce springs
       for (const m of d.m) {
-        this.drawSpring(ctx, m, view.lv > 9);
+        this.drawSpring(ctx, m, isConvent || isBroken);
       }
 
-      // Checkpoint flags (midpoint + boss-arena checkpoint on levels 10 & 20)
+      // Checkpoint flags (midpoint + boss-arena checkpoint on levels 10, 20 & 30)
       this.drawCheckpoint(ctx, d.cp, view.check, view.tick);
       if (d.cp2) {
         this.drawCheckpoint(ctx, d.cp2, Boolean(view.check2), view.tick, true);
@@ -407,10 +430,10 @@ export class GameRenderer {
 
       // Enemy shots
       for (const s of view.shots) {
-        this.drawShot(ctx, s, view.lv > 9);
+        this.drawShot(ctx, s, isConvent, isBroken);
       }
 
-      // Joel's projectiles
+      // Player projectiles
       for (const ps of view.playerShots) {
         this.drawPlayerShot(ctx, ps);
       }
@@ -420,7 +443,7 @@ export class GameRenderer {
         this.drawPortal(ctx, E - 80);
       }
 
-      // Hostage woman & hero
+      // Hostage Val (worlds 1 & 2) & duo hero/companion (world 3)
       ctx.save();
       if (view.state === 'entra') {
         const k = Math.max(0.1, view.wait / 50);
@@ -429,20 +452,47 @@ export class GameRenderer {
         ctx.translate(80 - E, -350);
       }
       if (view.state !== 'clear' && view.state !== 'win') {
-        if (view.isFinale) {
+        if (view.isFinale && !isBroken) {
           this.drawWoman(
             ctx,
             view.state === 'entra' ? view.player.x + 28 : E - 138,
             view
           );
         }
+
+        // Draw companion slightly behind the leader in Broken World (21-30)
+        // On Level 30 finale boss arena, Val cheers from the balcony instead!
+        const valOnBalcony = view.lv === 29 && view.player.x > E - 640;
+        if (isBroken && view.follower && !valOnBalcony) {
+          ctx.save();
+          ctx.globalAlpha = 0.94;
+          const fp: Player = {
+            x: view.follower.x,
+            y: view.follower.y,
+            vx: view.follower.moving ? view.follower.f * 3 : 0,
+            vy: 0,
+            g: view.follower.g,
+            f: view.follower.f,
+          };
+          if (view.follower.isVal) {
+            this.drawValHero(ctx, fp, view.tick);
+          } else {
+            this.drawHero(ctx, fp);
+          }
+          ctx.restore();
+        }
+
         if (!(view.safe % 12 > 6)) {
-          this.drawHero(ctx, view.player);
+          if (isBroken && view.leadChar === 'val') {
+            this.drawValHero(ctx, view.player, view.tick);
+          } else {
+            this.drawHero(ctx, view.player);
+          }
         }
         if (view.state === 'play' && view.wineShield) {
           this.drawWineShield(ctx, view.player, view.tick);
         }
-        if (view.state === 'entra' && view.isFinale) {
+        if (view.state === 'entra' && view.isFinale && !isBroken) {
           ctx.fillStyle = '#f2bd93';
           ctx.fillRect(view.player.x + 19, view.player.y + 34, 12, 5);
         }
@@ -468,7 +518,7 @@ export class GameRenderer {
       ctx.restore();
 
       // Subtle atmospheric vignette for cinematic depth
-      this.drawVignette(ctx, view.lv > 9);
+      this.drawVignette(ctx, isConvent, isBroken);
 
       // HUD scrim and crisp typography
       this.drawHud(ctx, view);
@@ -481,27 +531,43 @@ export class GameRenderer {
     } else if (view.state === 'over') {
       this.drawGameOverOverlay(ctx, view.lv);
     } else if (view.state === 'win') {
-      this.drawWinOverlay(ctx, view.endingWorld || 'forbidden');
+      this.drawWinOverlay(ctx, view.endingWorld || 'broken');
     }
   }
 
-  private drawVignette(ctx: CanvasRenderingContext2D, isConvent: boolean): void {
+  private drawVignette(ctx: CanvasRenderingContext2D, isConvent: boolean, isBroken = false): void {
     const grad = ctx.createRadialGradient(400, 225, 220, 400, 225, 520);
     grad.addColorStop(0, 'rgba(0,0,0,0)');
-    grad.addColorStop(1, isConvent ? 'rgba(10,6,18,0.46)' : 'rgba(30,18,10,0.22)');
+    grad.addColorStop(
+      1,
+      isBroken
+        ? 'rgba(4,12,24,0.44)'
+        : isConvent
+          ? 'rgba(10,6,18,0.46)'
+          : 'rgba(30,18,10,0.22)'
+    );
     ctx.fillStyle = grad;
     ctx.fillRect(0, 0, CANVAS_WIDTH, CANVAS_HEIGHT);
   }
 
-  private drawAmbientMotes(ctx: CanvasRenderingContext2D, isConvent: boolean, tick: number): void {
+  private drawAmbientMotes(
+    ctx: CanvasRenderingContext2D,
+    isConvent: boolean,
+    tick: number,
+    isBroken = false
+  ): void {
     ctx.save();
     for (const m of this.dustMotes) {
       const mx = (m.x + tick * m.s * 0.45) % CANVAS_WIDTH;
       const my = m.y + Math.sin(tick * 0.025 + m.p) * 8;
-      const alpha = (isConvent ? 0.24 : 0.32) * (0.5 + 0.5 * Math.sin(tick * 0.04 + m.p));
-      ctx.fillStyle = isConvent
-        ? `rgba(255, 220, 155, ${alpha.toFixed(3)})`
-        : `rgba(255, 248, 220, ${alpha.toFixed(3)})`;
+      const alpha = (isBroken ? 0.34 : isConvent ? 0.24 : 0.32) * (0.5 + 0.5 * Math.sin(tick * 0.04 + m.p));
+      ctx.fillStyle = isBroken
+        ? m.p % 2 < 1
+          ? `rgba(56, 189, 248, ${alpha.toFixed(3)})`
+          : `rgba(34, 197, 94, ${alpha.toFixed(3)})`
+        : isConvent
+          ? `rgba(255, 220, 155, ${alpha.toFixed(3)})`
+          : `rgba(255, 248, 220, ${alpha.toFixed(3)})`;
       ctx.beginPath();
       ctx.arc(mx, my, m.r, 0, Math.PI * 2);
       ctx.fill();
@@ -588,6 +654,321 @@ export class GameRenderer {
     }
   }
 
+  private getBrokenWallCache(): HTMLCanvasElement {
+    if (this.brokenWallCache) return this.brokenWallCache;
+    const c = document.createElement('canvas');
+    c.width = 960;
+    c.height = CANVAS_HEIGHT;
+    const g = c.getContext('2d');
+    if (g) {
+      // Rich cyber-trading floor navy/indigo sky
+      const sky = g.createLinearGradient(0, 0, 0, CANVAS_HEIGHT);
+      sky.addColorStop(0, '#071326');
+      sky.addColorStop(0.55, '#0d223d');
+      sky.addColorStop(1, '#09182c');
+      g.fillStyle = sky;
+      g.fillRect(0, 0, 960, CANVAS_HEIGHT);
+
+      // Subtle glowing terminal grid
+      g.strokeStyle = 'rgba(56, 189, 248, 0.11)';
+      g.lineWidth = 1;
+      for (let x = 0; x <= 960; x += 48) {
+        g.beginPath();
+        g.moveTo(x, 0);
+        g.lineTo(x, CANVAS_HEIGHT);
+        g.stroke();
+      }
+      for (let y = 0; y <= CANVAS_HEIGHT; y += 45) {
+        g.beginPath();
+        g.moveTo(0, y);
+        g.lineTo(960, y);
+        g.stroke();
+      }
+
+      // Stylized financial district towers & server racks
+      const towers = [
+        [20, 165, 92],
+        [135, 118, 108],
+        [270, 195, 86],
+        [385, 105, 116],
+        [530, 152, 98],
+        [660, 128, 112],
+        [800, 175, 104],
+      ];
+      for (const [tx, ty, tw] of towers) {
+        const bg = g.createLinearGradient(tx, ty, tx, 385);
+        bg.addColorStop(0, '#10294a');
+        bg.addColorStop(1, '#081529');
+        g.fillStyle = bg;
+        g.fillRect(tx, ty, tw, 385 - ty);
+        g.strokeStyle = 'rgba(56, 189, 248, 0.22)';
+        g.strokeRect(tx, ty, tw, 385 - ty);
+
+        // Glowing server LEDs / lit trading-office windows
+        for (let wy = ty + 16; wy < 360; wy += 20) {
+          for (let wx = tx + 10; wx < tx + tw - 12; wx += 18) {
+            const on = (wx * 7 + wy * 3) % 5 !== 0;
+            if (!on) continue;
+            g.fillStyle =
+              (wx + wy) % 7 === 0
+                ? 'rgba(34, 197, 94, 0.45)'
+                : (wx + wy) % 11 === 0
+                  ? 'rgba(244, 63, 94, 0.4)'
+                  : 'rgba(125, 211, 252, 0.26)';
+            g.fillRect(wx, wy, 9, 5);
+          }
+        }
+      }
+
+      // Giant wall-mounted trading chart candlestick backdrop
+      const candles: [number, number, number, boolean][] = [
+        [80, 210, 46, true],
+        [120, 190, 62, true],
+        [160, 224, 42, false],
+        [200, 198, 55, true],
+        [240, 172, 68, true],
+        [280, 215, 58, false],
+        [320, 240, 40, false],
+        [360, 185, 74, true],
+        [400, 160, 56, true],
+        [440, 182, 48, false],
+        [480, 148, 66, true],
+        [520, 170, 52, true],
+        [560, 204, 44, false],
+        [600, 162, 60, true],
+        [640, 196, 54, false],
+        [680, 144, 70, true],
+        [720, 176, 48, true],
+        [760, 212, 50, false],
+        [800, 168, 62, true],
+        [840, 148, 58, true],
+        [880, 192, 46, false],
+        [920, 158, 62, true],
+      ];
+      for (const [cx, cy, ch, bull] of candles) {
+        g.strokeStyle = bull ? 'rgba(34, 197, 94, 0.55)' : 'rgba(244, 63, 94, 0.55)';
+        g.lineWidth = 2;
+        g.beginPath();
+        g.moveTo(cx, cy - 16);
+        g.lineTo(cx, cy + ch + 16);
+        g.stroke();
+        g.fillStyle = bull ? 'rgba(34, 197, 94, 0.36)' : 'rgba(244, 63, 94, 0.36)';
+        g.fillRect(cx - 8, cy, 16, ch);
+      }
+
+      // Glowing circuit line trace near lower wall
+      g.strokeStyle = 'rgba(56, 189, 248, 0.45)';
+      g.lineWidth = 2.2;
+      g.beginPath();
+      g.moveTo(0, 326);
+      for (let x = 0; x <= 960; x += 60) {
+        g.lineTo(x + 20, 326);
+        g.lineTo(x + 34, x % 120 === 0 ? 302 : 344);
+        g.lineTo(x + 60, x % 120 === 0 ? 302 : 344);
+      }
+      g.stroke();
+
+      // Trend curve overlay
+      g.strokeStyle = 'rgba(52, 211, 153, 0.72)';
+      g.lineWidth = 3;
+      g.beginPath();
+      g.moveTo(0, 270);
+      for (let x = 0; x <= 960; x += 80) {
+        const y = 215 + Math.sin(x * 0.015) * 48 - (x / 960) * 42;
+        g.lineTo(x, y);
+      }
+      g.stroke();
+    }
+    this.brokenWallCache = c;
+    return c;
+  }
+
+  private drawBrokenBackdrop(ctx: CanvasRenderingContext2D, px: number, tick: number): void {
+    const cache = this.getBrokenWallCache();
+    const ox = -(px % 960);
+    ctx.drawImage(cache, ox, 0);
+    if (ox + 960 < CANVAS_WIDTH) {
+      ctx.drawImage(cache, ox + 960, 0);
+    }
+
+    // Live scrolling stock ticker ribbon along top-ish horizon
+    const tickerY = 92;
+    ctx.fillStyle = 'rgba(6, 18, 36, 0.78)';
+    ctx.fillRect(0, tickerY, CANVAS_WIDTH, 22);
+    ctx.fillStyle = 'rgba(56, 189, 248, 0.35)';
+    ctx.fillRect(0, tickerY, CANVAS_WIDTH, 1.5);
+    ctx.fillRect(0, tickerY + 21, CANVAS_WIDTH, 1.5);
+
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(0, tickerY, CANVAS_WIDTH, 22);
+    ctx.clip();
+    ctx.font = '700 11px "Plus Jakarta Sans", monospace';
+    ctx.textAlign = 'left';
+    const items = [
+      { t: 'TOOPSTEEP ▼ -12.4%', c: '#fb7185' },
+      { t: 'JOEL+VAL ▲ +99.9%', c: '#4ade80' },
+      { t: 'CPU ▲ +4.2%', c: '#38bdf8' },
+      { t: 'RAM ▲ +7.1%', c: '#4ade80' },
+      { t: 'SPY ALERT !', c: '#facc15' },
+      { t: 'CARBONARA ▲ +8.8%', c: '#fde047' },
+    ];
+    const loopW = items.length * 165;
+    const shift = (tick * 1.15) % loopW;
+    for (let rep = -1; rep <= 1; rep++) {
+      items.forEach((it, idx) => {
+        const x = rep * loopW + idx * 165 - shift;
+        ctx.fillStyle = it.c;
+        ctx.fillText(it.t, x + 12, tickerY + 15);
+      });
+    }
+    ctx.restore();
+  }
+
+  private drawCheeringBalcony(
+    ctx: CanvasRenderingContext2D,
+    centerX: number,
+    tick: number,
+    active: boolean
+  ): void {
+    const bx = centerX - 150;
+    const bw = 300;
+    const floorY = 178;
+
+    // Support pillars down to floor behind arena
+    ctx.fillStyle = 'rgba(14, 30, 52, 0.72)';
+    ctx.fillRect(bx + 12, floorY, 12, 202);
+    ctx.fillRect(bx + bw - 24, floorY, 12, 202);
+
+    // Balcony glowing glass deck
+    const deck = ctx.createLinearGradient(bx, floorY, bx, floorY + 16);
+    deck.addColorStop(0, '#38bdf8');
+    deck.addColorStop(1, '#0f2947');
+    ctx.fillStyle = deck;
+    ctx.fillRect(bx, floorY, bw, 16);
+
+    // Railing
+    ctx.strokeStyle = 'rgba(125, 211, 252, 0.75)';
+    ctx.lineWidth = 2;
+    ctx.strokeRect(bx, floorY - 22, bw, 22);
+
+    // Val + 4 Friends (Marco, Elena, Luca, Sofia) cheering Joel on!
+    const crew: { x: number; isVal?: boolean; hair: string; suit: string; accent: string; sign?: string; glasses?: boolean }[] = [
+      { x: bx + 42, hair: '#4a3222', suit: '#233247', accent: '#38bdf8', glasses: true, sign: 'GO!' },
+      { x: bx + 98, hair: '#8a3428', suit: '#1f2937', accent: '#22c55e' },
+      { x: bx + 150, isVal: true, hair: '#caa154', suit: '#ec3b7a', accent: '#ff99bb', sign: 'GO JOEL!' },
+      { x: bx + 202, hair: '#201e26', suit: '#2b2433', accent: '#f59e0b' },
+      { x: bx + 256, hair: '#1f1924', suit: '#1b2b34', accent: '#f43f5e', glasses: true, sign: 'WIN!' },
+    ];
+
+    crew.forEach((c, i) => {
+      const hop = active ? Math.abs(Math.sin(tick * 0.14 + i * 1.15)) * 8 : 0;
+      const py = floorY - 52 - hop;
+      ctx.save();
+      ctx.translate(c.x, py);
+      if (c.isVal) {
+        this.drawMiniVal(ctx, tick, i);
+      } else {
+        this.drawMiniFriend(ctx, c.hair, c.suit, c.accent, Boolean(c.glasses), tick + i * 9);
+      }
+      if (c.sign && active) {
+        ctx.fillStyle = '#fef9c3';
+        ctx.strokeStyle = '#0f172a';
+        ctx.lineWidth = 1.5;
+        ctx.beginPath();
+        ctx.roundRect(-24, -22, 48, 17, 4);
+        ctx.fill();
+        ctx.stroke();
+        ctx.fillStyle = '#0f172a';
+        ctx.font = '800 9px "Plus Jakarta Sans", system-ui, sans-serif';
+        ctx.textAlign = 'center';
+        ctx.fillText(c.sign, 0, -10);
+      }
+      ctx.restore();
+    });
+  }
+
+  private drawMiniVal(ctx: CanvasRenderingContext2D, tick: number, idx: number): void {
+    const wave = Math.sin(tick * 0.25 + idx) * 6;
+    ctx.strokeStyle = '#f2bd93';
+    ctx.lineWidth = 3.5;
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    ctx.moveTo(-7, 26);
+    ctx.lineTo(-14, 10 + wave);
+    ctx.moveTo(7, 26);
+    ctx.lineTo(14, 10 - wave);
+    ctx.stroke();
+
+    ctx.fillStyle = '#ec3b7a';
+    ctx.beginPath();
+    ctx.moveTo(-7, 22);
+    ctx.lineTo(7, 22);
+    ctx.lineTo(12, 44);
+    ctx.lineTo(-12, 44);
+    ctx.closePath();
+    ctx.fill();
+
+    ctx.fillStyle = '#caa154';
+    ctx.beginPath();
+    ctx.arc(0, 10, 11, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = '#f2bd93';
+    ctx.beginPath();
+    ctx.arc(0, 13, 8, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = '#111';
+    ctx.fillRect(-4, 11, 2.2, 2.2);
+    ctx.fillRect(2, 11, 2.2, 2.2);
+  }
+
+  private drawMiniFriend(
+    ctx: CanvasRenderingContext2D,
+    hair: string,
+    suit: string,
+    accent: string,
+    glasses: boolean,
+    t: number
+  ): void {
+    const wave = Math.sin(t * 0.22) * 5;
+    ctx.strokeStyle = suit;
+    ctx.lineWidth = 4;
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    ctx.moveTo(-7, 25);
+    ctx.lineTo(-13, 12 + wave);
+    ctx.moveTo(7, 25);
+    ctx.lineTo(13, 12 - wave);
+    ctx.stroke();
+
+    ctx.fillStyle = suit;
+    ctx.beginPath();
+    ctx.roundRect(-9, 21, 18, 23, 4);
+    ctx.fill();
+    ctx.fillStyle = accent;
+    ctx.fillRect(-2, 22, 4, 14);
+
+    ctx.fillStyle = '#efc099';
+    ctx.beginPath();
+    ctx.arc(0, 12, 8.5, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = hair;
+    ctx.beginPath();
+    ctx.arc(0, 9, 9, Math.PI, 0);
+    ctx.fill();
+
+    if (glasses) {
+      ctx.strokeStyle = '#e2e8f0';
+      ctx.lineWidth = 1.2;
+      ctx.strokeRect(-5.5, 10, 4.5, 3.5);
+      ctx.strokeRect(1, 10, 4.5, 3.5);
+    } else {
+      ctx.fillStyle = '#111';
+      ctx.fillRect(-4, 11, 2, 2);
+      ctx.fillRect(2, 11, 2, 2);
+    }
+  }
+
   private drawSolid(
     ctx: CanvasRenderingContext2D,
     x: number,
@@ -596,8 +977,46 @@ export class GameRenderer {
     h: number,
     axis: 'h' | 'v' | undefined,
     isConvent: boolean,
-    idx = 0
+    idx = 0,
+    isBroken = false
   ): void {
+    if (isBroken) {
+      // Sleek cyber-finance circuit platforms with glowing emerald/cyan/amber neon trim
+      const isVertical = axis === 'v';
+      const bodyGrad = ctx.createLinearGradient(x, y, x, y + h);
+      bodyGrad.addColorStop(0, '#162c4a');
+      bodyGrad.addColorStop(0.55, '#0c1b30');
+      bodyGrad.addColorStop(1, '#060e1c');
+      ctx.fillStyle = bodyGrad;
+      ctx.fillRect(x, y, w, h);
+
+      // Subtle glowing PCB traces
+      ctx.fillStyle = isVertical ? 'rgba(250,204,21,0.22)' : 'rgba(56,189,248,0.2)';
+      for (let bx = x + 28; bx < x + w - 12; bx += 42) {
+        ctx.fillRect(bx, y + 12, 2, Math.max(4, h - 16));
+      }
+      if (h > 36) {
+        ctx.fillRect(x + 8, y + 32, w - 16, 2);
+      }
+
+      const lip = ctx.createLinearGradient(x, y, x, y + 10);
+      if (isVertical) {
+        lip.addColorStop(0, '#fde047');
+        lip.addColorStop(1, '#ca8a04');
+      } else if (axis === 'h') {
+        lip.addColorStop(0, '#38bdf8');
+        lip.addColorStop(1, '#0284c7');
+      } else {
+        lip.addColorStop(0, '#4ade80');
+        lip.addColorStop(1, '#15803d');
+      }
+      ctx.fillStyle = lip;
+      ctx.fillRect(x, y, w, 9);
+      ctx.fillStyle = 'rgba(255,255,255,0.48)';
+      ctx.fillRect(x, y, w, 1.8);
+      return;
+    }
+
     if (axis) {
       const isVertical = axis === 'v';
       if (isConvent) {
@@ -791,6 +1210,10 @@ export class GameRenderer {
     lv: number,
     tick: number
   ): void {
+    if (lv >= 20) {
+      this.drawPcPart(ctx, a, y, i, tick);
+      return;
+    }
     if (lv < 10) {
       this.drawLasagna(ctx, a, y, tick, i);
       return;
@@ -808,6 +1231,110 @@ export class GameRenderer {
     } else {
       this.drawPinkTwinCircleEmblem(ctx, a, y, tick, i);
     }
+  }
+
+  private drawPcPart(
+    ctx: CanvasRenderingContext2D,
+    a: number,
+    y: number,
+    i: number,
+    tick: number
+  ): void {
+    const cx = a + 17;
+    const cy = y + 12;
+    const kind = i % 4;
+    const glowColor = ['#38bdf8', '#22c55e', '#facc15', '#c084fc'][kind];
+
+    ctx.save();
+    ctx.translate(cx, cy);
+    ctx.rotate(Math.sin(tick * 0.05 + i) * 0.08);
+
+    // Subtle neon halo
+    const halo = ctx.createRadialGradient(0, 0, 2, 0, 0, 24);
+    halo.addColorStop(0, glowColor + '66');
+    halo.addColorStop(1, 'rgba(0,0,0,0)');
+    ctx.fillStyle = halo;
+    ctx.beginPath();
+    ctx.arc(0, 0, 24, 0, Math.PI * 2);
+    ctx.fill();
+
+    if (kind === 0) {
+      // Glowing CPU microchip with golden pins
+      ctx.fillStyle = '#facc15';
+      for (let p = -9; p <= 9; p += 6) {
+        ctx.fillRect(p - 1.5, -15, 3, 30);
+        ctx.fillRect(-15, p - 1.5, 30, 3);
+      }
+      ctx.fillStyle = '#0f3d2e';
+      ctx.strokeStyle = '#38bdf8';
+      ctx.lineWidth = 1.6;
+      ctx.beginPath();
+      ctx.roundRect(-11, -11, 22, 22, 3);
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = '#38bdf8';
+      ctx.fillRect(-5, -5, 10, 10);
+    } else if (kind === 1) {
+      // RAM stick with gold contacts
+      ctx.fillStyle = '#15803d';
+      ctx.strokeStyle = '#86efac';
+      ctx.lineWidth = 1.3;
+      ctx.beginPath();
+      ctx.roundRect(-16, -7, 32, 13, 2);
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = '#0f172a';
+      ctx.fillRect(-12, -4, 6, 6);
+      ctx.fillRect(-3, -4, 6, 6);
+      ctx.fillRect(6, -4, 6, 6);
+      ctx.fillStyle = '#facc15';
+      for (let tx = -13; tx <= 11; tx += 4) {
+        ctx.fillRect(tx, 6, 2.5, 3);
+      }
+    } else if (kind === 2) {
+      // Cracked glowing laptop screen shard
+      ctx.fillStyle = '#1e293b';
+      ctx.strokeStyle = '#facc15';
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.moveTo(-13, -10);
+      ctx.lineTo(13, -12);
+      ctx.lineTo(11, 9);
+      ctx.lineTo(-10, 11);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = '#0ea5e9';
+      ctx.fillRect(-9, -7, 17, 14);
+      ctx.strokeStyle = '#fff';
+      ctx.lineWidth = 1.4;
+      ctx.beginPath();
+      ctx.moveTo(-4, -7);
+      ctx.lineTo(1, 0);
+      ctx.lineTo(-2, 7);
+      ctx.stroke();
+    } else {
+      // SSD / GPU module card
+      ctx.fillStyle = '#1e1b2e';
+      ctx.strokeStyle = '#c084fc';
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.roundRect(-15, -10, 30, 20, 3);
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = '#38bdf8';
+      ctx.beginPath();
+      ctx.arc(-5, 0, 5.5, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = '#0f172a';
+      ctx.beginPath();
+      ctx.arc(-5, 0, 2.3, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = '#c084fc';
+      ctx.fillRect(5, -5, 6, 10);
+    }
+
+    ctx.restore();
   }
 
   /**
@@ -1467,17 +1994,201 @@ export class GameRenderer {
     ctx.restore();
   }
 
+  private drawValHero(ctx: CanvasRenderingContext2D, p: Player, tick: number): void {
+    const moving = Math.abs(p.vx) > 0.25 && p.g;
+    const stride = moving ? Math.sin(tick * 0.32) * 5.2 : 0;
+
+    ctx.save();
+    ctx.translate(p.x + 14, p.y);
+    ctx.scale(p.f >= 0 ? 1 : -1, 1);
+
+    // Subtle ground shadow when standing
+    if (p.g) {
+      ctx.fillStyle = 'rgba(0,0,0,0.28)';
+      ctx.beginPath();
+      ctx.ellipse(0, 60, 12, 3, 0, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    // Boots & legs
+    ctx.fillStyle = '#c99a7a';
+    ctx.fillRect(-6 - stride * 0.4, 46, 5, 11);
+    ctx.fillRect(2 + stride * 0.4, 46, 5, 11);
+    ctx.fillStyle = '#1b1622';
+    ctx.fillRect(-7 - stride * 0.4, 55, 8, 5);
+    ctx.fillRect(1 + stride * 0.4, 55, 8, 5);
+
+    // Stylish crimson-rose jacket dress
+    const dress = ctx.createLinearGradient(-14, 24, 14, 50);
+    dress.addColorStop(0, '#ec3b7a');
+    dress.addColorStop(1, '#9c1b47');
+    ctx.fillStyle = dress;
+    ctx.beginPath();
+    ctx.moveTo(-7, 24);
+    ctx.lineTo(7, 24);
+    ctx.lineTo(14, 49);
+    ctx.lineTo(-14, 49);
+    ctx.closePath();
+    ctx.fill();
+
+    // Flowing blonde hair
+    const hair = ctx.createLinearGradient(-13, 4, 13, 32);
+    hair.addColorStop(0, '#e3ba68');
+    hair.addColorStop(1, '#9c732e');
+    ctx.fillStyle = hair;
+    ctx.fillRect(-13, 8, 22, 24);
+    ctx.beginPath();
+    ctx.arc(0, 10, 12.5, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Face
+    ctx.fillStyle = '#f2bd93';
+    ctx.beginPath();
+    ctx.arc(2, 16, 9.6, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = '#b98f42';
+    ctx.fillRect(-10, 4, 20, 7);
+    ctx.fillStyle = '#141418';
+    ctx.fillRect(5, 13, 2.8, 3.2);
+    ctx.fillStyle = '#c0203c';
+    ctx.fillRect(4.5, 19.8, 5.5, 2.4);
+
+    // Soft rose arm forward
+    ctx.fillStyle = '#f2bd93';
+    ctx.fillRect(4, 28, 8, 4.5);
+
+    ctx.restore();
+  }
+
   private drawEnemy(ctx: CanvasRenderingContext2D, e: Enemy, lv: number, tick: number): void {
     const a = e.x;
     const q = getEnemyAltitude(e, tick);
     const y = 338 - q;
 
     // Ground shadow
-    if (e.f !== 2) {
+    if (e.f !== 2 && e.f !== 7) {
       ctx.fillStyle = 'rgba(0,0,0,0.26)';
       ctx.beginPath();
-      ctx.ellipse(a + (e.f >= 3 ? 22 : 15), 380, e.f >= 3 ? 20 : 13, 3.5, 0, 0, Math.PI * 2);
+      const isBoss = e.f === 3 || e.f === 4 || e.f === 8;
+      ctx.ellipse(a + (isBoss ? 22 : 15), 380, isBoss ? 21 : 13, 3.5, 0, 0, Math.PI * 2);
       ctx.fill();
+    }
+
+    // Broken World finance/tech enemies (f = 5, 6, 7) and TOOPSTEEP Spy Boss (f = 8)
+    if (e.f >= 5) {
+      const hitFlash = Boolean(e.i && Math.floor(e.i / 4) % 2 === 0);
+      ctx.save();
+      if (hitFlash) ctx.globalAlpha = 0.55;
+
+      if (e.f === 5) {
+        // Red Candlestick Bear Bot
+        ctx.fillStyle = '#1e293b';
+        ctx.beginPath();
+        ctx.roundRect(a + 2, y + 6, 26, 30, 6);
+        ctx.fill();
+        ctx.fillStyle = '#e11d48';
+        ctx.fillRect(a + 5, y + 10, 20, 18);
+        // Candlestick wick horns
+        ctx.fillStyle = '#fb7185';
+        ctx.fillRect(a + 7, y - 3, 4, 10);
+        ctx.fillRect(a + 19, y - 3, 4, 10);
+        // Glowing eyes
+        ctx.fillStyle = '#fef08a';
+        ctx.fillRect(a + 8, y + 15, 4, 4);
+        ctx.fillRect(a + 18, y + 15, 4, 4);
+        // Wheels/legs
+        ctx.fillStyle = '#475569';
+        ctx.fillRect(a + 5, y + 36, 7, 6);
+        ctx.fillRect(a + 18, y + 36, 7, 6);
+      } else if (e.f === 6) {
+        // Hopping Glitch Virus Bug
+        const blink = Math.sin(tick * 0.25) > 0;
+        ctx.strokeStyle = '#c084fc';
+        ctx.lineWidth = 2.5;
+        ctx.beginPath();
+        ctx.moveTo(a + 4, y + 26);
+        ctx.lineTo(a - 2, y + 36);
+        ctx.moveTo(a + 26, y + 26);
+        ctx.lineTo(a + 32, y + 36);
+        ctx.stroke();
+
+        ctx.fillStyle = '#4c1d95';
+        ctx.strokeStyle = '#38bdf8';
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.ellipse(a + 15, y + 22, 13, 11, 0, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+
+        ctx.fillStyle = blink ? '#f43f5e' : '#38bdf8';
+        ctx.beginPath();
+        ctx.arc(a + 10, y + 20, 3, 0, Math.PI * 2);
+        ctx.arc(a + 20, y + 20, 3, 0, Math.PI * 2);
+        ctx.fill();
+      } else if (e.f === 7) {
+        // Hovering Firewall Drone
+        ctx.fillStyle = '#38bdf8';
+        ctx.fillRect(a - 4, y + 14, 38, 4);
+        ctx.fillStyle = '#0f172a';
+        ctx.strokeStyle = '#fb7185';
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.arc(a + 15, y + 16, 12, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+        ctx.fillStyle = '#f43f5e';
+        ctx.beginPath();
+        ctx.arc(a + 15, y + 16, 5, 0, Math.PI * 2);
+        ctx.fill();
+      } else if (e.f === 8) {
+        // Boss: TOOPSTEEP Spy (Altar Boy disguise torn open to reveal cyber-spy suit!)
+        const by = 380 - 72 - q;
+        if (e.enraged) {
+          ctx.fillStyle = 'rgba(244, 63, 94, 0.28)';
+          ctx.beginPath();
+          ctx.ellipse(a + 23, by + 36, 34, 42, 0, 0, Math.PI * 2);
+          ctx.fill();
+        }
+        // Dark spy trousers & shoes
+        ctx.fillStyle = '#0f172a';
+        ctx.fillRect(a + 9, by + 56, 11, 16);
+        ctx.fillRect(a + 26, by + 56, 11, 16);
+
+        // Torn crimson altar-boy robe framing sleek black corporate spy suit
+        ctx.fillStyle = '#b91c1c';
+        ctx.beginPath();
+        ctx.moveTo(a + 2, by + 22);
+        ctx.lineTo(a + 44, by + 22);
+        ctx.lineTo(a + 48, by + 62);
+        ctx.lineTo(a - 2, by + 62);
+        ctx.closePath();
+        ctx.fill();
+        // Exposed black spy vest & glowing TOOPSTEEP badge!
+        ctx.fillStyle = '#0f172a';
+        ctx.fillRect(a + 12, by + 22, 22, 38);
+        ctx.fillStyle = '#38bdf8';
+        ctx.fillRect(a + 12, by + 28, 22, 6);
+        ctx.fillStyle = '#020617';
+        ctx.font = '800 4.2px "Plus Jakarta Sans", sans-serif';
+        ctx.textAlign = 'center';
+        ctx.fillText('TOOPSTEEP', a + 23, by + 32.5);
+
+        // Head & glowing cyber visor
+        ctx.fillStyle = '#f2bd93';
+        ctx.beginPath();
+        ctx.arc(a + 23, by + 13, 12, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = '#261b18';
+        ctx.beginPath();
+        ctx.arc(a + 23, by + 9, 12.5, Math.PI, 0);
+        ctx.fill();
+        ctx.fillStyle = e.enraged ? '#ff2a5f' : '#38bdf8';
+        ctx.fillRect(a + 12, by + 10, 22, 5.5);
+
+        this.drawEnemyHpPips(ctx, a + 23, by - 12, e);
+      }
+      ctx.restore();
+      return;
     }
 
     if (e.f === 2 && lv > 9) {
@@ -1916,12 +2627,17 @@ export class GameRenderer {
     }
   }
 
-  private drawShot(ctx: CanvasRenderingContext2D, s: Shot, isConvent: boolean): void {
+  private drawShot(
+    ctx: CanvasRenderingContext2D,
+    s: Shot,
+    isConvent: boolean,
+    isBroken = false
+  ): void {
     if (s.kind === 'shock') {
       // Sweeping ground shockwave ring
       const sg = ctx.createRadialGradient(s.x, s.y, 2, s.x, s.y, s.r + 6);
       sg.addColorStop(0, '#fff7cc');
-      sg.addColorStop(0.5, isConvent ? '#ff4d6d' : '#ffb703');
+      sg.addColorStop(0.5, isBroken ? '#38bdf8' : isConvent ? '#ff4d6d' : '#ffb703');
       sg.addColorStop(1, 'rgba(255,100,60,0)');
       ctx.fillStyle = sg;
       ctx.beginPath();
@@ -1932,6 +2648,20 @@ export class GameRenderer {
       ctx.beginPath();
       ctx.arc(s.x, s.y + 2, s.r * 0.65, Math.PI, Math.PI * 2);
       ctx.stroke();
+      return;
+    }
+
+    if (s.kind === 'error') {
+      const r = s.r || 9;
+      ctx.save();
+      ctx.translate(s.x, s.y);
+      ctx.rotate(Math.PI / 4);
+      ctx.fillStyle = '#f43f5e';
+      ctx.strokeStyle = '#fef08a';
+      ctx.lineWidth = 1.6;
+      ctx.fillRect(-r * 0.72, -r * 0.72, r * 1.44, r * 1.44);
+      ctx.strokeRect(-r * 0.72, -r * 0.72, r * 1.44, r * 1.44);
+      ctx.restore();
       return;
     }
 
@@ -2208,7 +2938,9 @@ export class GameRenderer {
     ctx.fillStyle = grad;
     ctx.fillRect(0, 0, CANVAS_WIDTH, 84);
 
-    const itemLabel = view.lv > 9 ? 'Contraband' : 'Lasagna';
+    const isBroken = view.lv >= 20;
+    const isForbidden = view.lv > 9 && view.lv < 20;
+    const itemLabel = isBroken ? 'PC Parts' : isForbidden ? 'Contraband' : 'Lasagna';
     this.drawOutlinedText(
       ctx,
       `${itemLabel} ${view.got}/${view.collectibles.length}`,
@@ -2217,7 +2949,7 @@ export class GameRenderer {
       19,
       'left'
     );
-    this.drawOutlinedText(ctx, `Level ${view.lv + 1}/20`, 400, 30, 19, 'center');
+    this.drawOutlinedText(ctx, `Level ${view.lv + 1}/30`, 400, 30, 19, 'center');
     this.drawOutlinedText(ctx, `Lives ${view.lives}`, 780, 30, 19, 'right');
 
     // Compact Ammo pips under left HUD
@@ -2234,26 +2966,30 @@ export class GameRenderer {
       ctx.fill();
     }
 
-    // Active level perk badge (even: Wine Shield, odd: Double Jump)
+    // Active level perk & lead character badge
     if (view.state === 'play') {
       ctx.textAlign = 'left';
       ctx.font = '700 11px "Plus Jakarta Sans", system-ui, sans-serif';
+      const leadTag = isBroken ? (view.leadChar === 'val' ? ' · Val' : ' · Joel') : '';
       if (view.wineShield) {
         ctx.fillStyle = '#ff99bb';
-        ctx.fillText('Wine Shield', 158, 52);
+        ctx.fillText(`Wine Shield${leadTag}`, 158, 52);
       } else if (view.hasDoubleJump) {
         ctx.fillStyle = '#ffe08a';
-        ctx.fillText('2x Jump', 158, 52);
+        ctx.fillText(`2x Jump${leadTag}`, 158, 52);
+      } else if (isBroken) {
+        ctx.fillStyle = '#7dd3fc';
+        ctx.fillText(view.leadChar === 'val' ? 'Val leads' : 'Joel leads', 158, 52);
       }
     }
 
-    // Level progress percentage bar (centered beneath Level X/20)
+    // Level progress percentage bar (centered beneath Level X/30)
     const levelDef = LEVELS[view.lv];
     const E = levelDef.end;
     const startX = 40;
     const span = Math.max(1, E - startX);
     const rawPct =
-      view.state === 'clear' || view.state === 'ending' || view.state === 'win'
+      view.state === 'clear' || view.state === 'clue' || view.state === 'ending' || view.state === 'win'
         ? 1
         : Math.max(0, Math.min(1, (view.player.x - startX) / span));
     const pctNum = Math.round(rawPct * 100);
@@ -2261,7 +2997,6 @@ export class GameRenderer {
     const progH = 10;
     const progX = 310;
     const progY = 42;
-    const isForbidden = view.lv > 9;
 
     ctx.fillStyle = 'rgba(255,255,255,0.18)';
     ctx.strokeStyle = 'rgba(255,255,255,0.26)';
@@ -2273,7 +3008,10 @@ export class GameRenderer {
 
     if (rawPct > 0) {
       const pg = ctx.createLinearGradient(progX, progY, progX + progW, progY);
-      if (isForbidden) {
+      if (isBroken) {
+        pg.addColorStop(0, '#38bdf8');
+        pg.addColorStop(1, '#4ade80');
+      } else if (isForbidden) {
         pg.addColorStop(0, '#ff4d6d');
         pg.addColorStop(1, '#ff99bb');
       } else {
@@ -2318,7 +3056,7 @@ export class GameRenderer {
     this.drawSkullIcon(ctx, 780 - numW - 14, 46, view.levelDeaths > 0 ? '#f8e6ea' : '#e6e2ea');
     ctx.restore();
 
-    const boss = view.enemies.find((e) => (e.f === 3 || e.f === 4) && !e.dead);
+    const boss = view.enemies.find((e) => (e.f === 3 || e.f === 4 || e.f === 8) && !e.dead);
     if (view.state === 'play' && boss && Math.abs(view.player.x - boss.x) < 620) {
       const bw = 280;
       const bx = 400 - bw / 2;
@@ -2329,20 +3067,29 @@ export class GameRenderer {
       ctx.roundRect(bx - 3, by - 3, bw + 6, 16, 8);
       ctx.fill();
       const bg = ctx.createLinearGradient(bx, by, bx + bw, by);
-      bg.addColorStop(0, boss.f === 4 ? '#ff2a5f' : '#ff9f1c');
-      bg.addColorStop(1, boss.f === 4 ? '#a4133c' : '#e71d36');
+      if (boss.f === 8) {
+        bg.addColorStop(0, '#38bdf8');
+        bg.addColorStop(1, '#f43f5e');
+      } else {
+        bg.addColorStop(0, boss.f === 4 ? '#ff2a5f' : '#ff9f1c');
+        bg.addColorStop(1, boss.f === 4 ? '#a4133c' : '#e71d36');
+      }
       ctx.fillStyle = bg;
       ctx.beginPath();
       ctx.roundRect(bx, by, bw * pct, 10, 5);
       ctx.fill();
       this.drawOutlinedText(
         ctx,
-        boss.f === 4 ? 'Cardinal — Guardian of the Forbidden' : 'The Chef — Cream Heretic',
+        boss.f === 8
+          ? 'TOOPSTEEP Spy — Disguised Altar Boy'
+          : boss.f === 4
+            ? 'Cardinal — Guardian of the Forbidden'
+            : 'The Chef — Cream Heretic',
         400,
         72,
         13,
         'center',
-        '#ffe08a'
+        boss.f === 8 ? '#7dd3fc' : '#ffe08a'
       );
       return;
     }
@@ -2364,14 +3111,419 @@ export class GameRenderer {
             ? 'Defeat the Chef (3 hits)!'
             : view.lv === 19
               ? 'Defeat the Cardinal (3 hits)!'
-              : 'Defeat the guards to free her!';
+              : view.lv === 29
+                ? 'Defeat the TOOPSTEEP Spy (3 hits)!'
+                : 'Defeat the guards to free Val!';
         this.drawOutlinedText(ctx, prompt, 400, 78, 19, 'center', '#ffe08a');
       }
     }
   }
 
+  private drawSpeechBubble(
+    ctx: CanvasRenderingContext2D,
+    bx: number,
+    by: number,
+    text: string,
+    tailDir = 1,
+    speaker?: string
+  ): void {
+    ctx.save();
+    ctx.font = '700 12.5px "Plus Jakarta Sans", system-ui, sans-serif';
+    const maxW = 290;
+    const words = text.split(' ');
+    const lines: string[] = [];
+    let cur = '';
+    for (const w of words) {
+      const test = cur ? `${cur} ${w}` : w;
+      if (ctx.measureText(test).width > maxW && cur) {
+        lines.push(cur);
+        cur = w;
+      } else {
+        cur = test;
+      }
+    }
+    if (cur) lines.push(cur);
+
+    const bw = Math.min(320, Math.max(120, Math.max(...lines.map((l) => ctx.measureText(l).width)) + 26));
+    const lineH = 16;
+    const headerH = speaker ? 13 : 0;
+    const bh = lines.length * lineH + headerH + 14;
+    const rx = Math.max(14, Math.min(CANVAS_WIDTH - bw - 14, bx - bw / 2));
+    const ry = Math.max(46, by - bh - 10);
+
+    ctx.fillStyle = 'rgba(255, 252, 245, 0.97)';
+    ctx.strokeStyle = '#18141f';
+    ctx.lineWidth = 2.4;
+    ctx.beginPath();
+    ctx.roundRect(rx, ry, bw, bh, 11);
+    ctx.fill();
+    ctx.stroke();
+
+    // Tail triangle
+    const tx = Math.max(rx + 18, Math.min(rx + bw - 18, bx));
+    ctx.beginPath();
+    ctx.moveTo(tx - 6, ry + bh - 1);
+    ctx.lineTo(tx + tailDir * 6, ry + bh + 9);
+    ctx.lineTo(tx + 8, ry + bh - 1);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    if (speaker) {
+      ctx.font = '800 10px "Plus Jakarta Sans", system-ui, sans-serif';
+      ctx.fillStyle = '#0369a1';
+      ctx.fillText(speaker.toUpperCase(), rx + bw / 2, ry + 11);
+    }
+    ctx.font = '700 12.5px "Plus Jakarta Sans", system-ui, sans-serif';
+    ctx.fillStyle = '#16121d';
+    lines.forEach((l, idx) => {
+      ctx.fillText(l, rx + bw / 2, ry + headerH + 14 + idx * lineH);
+    });
+    ctx.restore();
+  }
+
+  private drawClueCutscene(ctx: CanvasRenderingContext2D, view: RenderContextState): void {
+    const clue = view.activeClue;
+    if (!clue) return;
+    const t = view.clueTime || 0;
+
+    this.drawBrokenBackdrop(ctx, t * 10, view.tick);
+    this.drawSolid(ctx, 0, 380, 800, 70, undefined, false, 0, true);
+    this.drawAmbientMotes(ctx, false, view.tick, true);
+
+    // Letterbox bars
+    ctx.fillStyle = 'rgba(6, 12, 24, 0.82)';
+    ctx.fillRect(0, 0, CANVAS_WIDTH, 42);
+    ctx.fillRect(0, CANVAS_HEIGHT - 84, CANVAS_WIDTH, 84);
+
+    // Draw Joel, Val & the colleague/friend
+    ctx.save();
+    ctx.translate(210, 320);
+    this.drawHeroBody(ctx, false, t);
+    ctx.restore();
+
+    ctx.save();
+    ctx.translate(310, 320);
+    this.drawEndingWoman(ctx, false, false);
+    ctx.restore();
+
+    ctx.save();
+    ctx.translate(545, 324);
+    ctx.scale(1.15, 1.15);
+    this.drawMiniFriend(ctx, clue.hair, clue.suit, clue.accent, Boolean(clue.glasses), view.tick * 0.4);
+    ctx.restore();
+
+    // Crisp comic dialogue sequence
+    if (t < 4.5) {
+      this.drawSpeechBubble(ctx, 535, 305, clue.line, -1, `${clue.name} · ${clue.role}`);
+    } else {
+      this.drawSpeechBubble(ctx, 310, 302, clue.valLine, 1, 'Val');
+    }
+
+    // Header & footer text
+    ctx.textAlign = 'left';
+    ctx.font = '700 13px "Plus Jakarta Sans", system-ui, sans-serif';
+    ctx.fillStyle = '#38bdf8';
+    ctx.fillText(`Broken World · Clue from ${clue.name}`, 22, 26);
+
+    this.drawOutlinedText(
+      ctx,
+      t < 4.5
+        ? `${clue.name} shares a secret clue about the altar boy!`
+        : 'Another piece of the TOOPSTEEP conspiracy clicks into place…',
+      400,
+      410,
+      18,
+      'center',
+      '#ffffff'
+    );
+    ctx.font = '500 12px "Plus Jakarta Sans", system-ui, sans-serif';
+    ctx.textAlign = 'center';
+    ctx.fillStyle = 'rgba(255,255,255,0.72)';
+    ctx.fillText('Tap or press Enter to continue to the next level', 400, 434);
+  }
+
+  private drawBrokenIntroCutscene(ctx: CanvasRenderingContext2D, view: RenderContextState): void {
+    const t = view.introTime;
+    const isCyberPhase = t >= 7.0;
+
+    ctx.save();
+    if (t > 4.35 && t < 4.95) {
+      const sh = (1 - (t - 4.35) / 0.6) * 8;
+      ctx.translate(Math.sin(t * 95) * sh, Math.cos(t * 78) * sh);
+    }
+
+    if (isCyberPhase) {
+      this.drawBrokenBackdrop(ctx, (t - 7) * 14, view.tick);
+      this.drawSolid(ctx, 0, 380, 800, 70, undefined, false, 0, true);
+      this.drawAmbientMotes(ctx, false, view.tick, true);
+    } else {
+      this.drawConventBackdrop(ctx, t * 12, view.tick);
+      this.drawSolid(ctx, 0, 380, 800, 70, undefined, true, 0, false);
+      this.drawAmbientMotes(ctx, true, view.tick, false);
+      // Solid brick wall on the right for the altar boy to crash into!
+      ctx.fillStyle = '#3b1520';
+      ctx.fillRect(685, 130, 115, 250);
+      ctx.strokeStyle = '#ff4d6d';
+      ctx.lineWidth = 3;
+      ctx.strokeRect(685, 130, 115, 250);
+    }
+
+    // Letterbox bars
+    ctx.fillStyle = 'rgba(8, 6, 16, 0.78)';
+    ctx.fillRect(0, 0, CANVAS_WIDTH, 42);
+    ctx.fillRect(0, CANVAS_HEIGHT - 84, CANVAS_WIDTH, 84);
+
+    if (!isCyberPhase) {
+      // Joel & Val together just after escaping the Cardinal
+      ctx.save();
+      ctx.translate(185, 320);
+      this.drawHeroBody(ctx, false, t);
+      ctx.restore();
+
+      ctx.save();
+      ctx.translate(255, 320);
+      this.drawEndingWoman(ctx, false, false);
+      ctx.restore();
+
+      // Altar boy steals Joel's glowing laptop and crashes into the wall!
+      let boyX = 120;
+      let boyY = 328;
+      let hasLaptop = true;
+      if (t < 2.2) {
+        boyX = 90 + (t / 2.2) * 115;
+      } else if (t < 4.4) {
+        boyX = 205 + ((t - 2.2) / 2.2) * 455;
+      } else {
+        boyX = 648;
+        boyY = 342;
+        hasLaptop = false;
+      }
+
+      // Draw altar boy in red cassock + white surplice
+      ctx.save();
+      ctx.translate(boyX, boyY);
+      if (t >= 4.4) ctx.rotate(-0.45);
+      ctx.fillStyle = '#b91c1c';
+      ctx.beginPath();
+      ctx.moveTo(-11, 14);
+      ctx.lineTo(11, 14);
+      ctx.lineTo(15, 52);
+      ctx.lineTo(-15, 52);
+      ctx.closePath();
+      ctx.fill();
+      ctx.fillStyle = '#f8fafc';
+      ctx.fillRect(-11, 14, 22, 16);
+      ctx.fillStyle = '#f2bd93';
+      ctx.beginPath();
+      ctx.arc(0, 8, 9, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = '#291d19';
+      ctx.beginPath();
+      ctx.arc(0, 5, 9, Math.PI, 0);
+      ctx.fill();
+
+      if (hasLaptop && t >= 1.9) {
+        ctx.fillStyle = '#0f172a';
+        ctx.strokeStyle = '#38bdf8';
+        ctx.lineWidth = 2;
+        ctx.fillRect(6, 18, 22, 15);
+        ctx.strokeRect(6, 18, 22, 15);
+        ctx.fillStyle = '#38bdf8';
+        ctx.fillRect(9, 21, 16, 9);
+      }
+      ctx.restore();
+
+      // Shattered flying PC pieces exploding off the wall!
+      if (t >= 4.4) {
+        const dt = t - 4.4;
+        for (let i = 0; i < 8; i++) {
+          const ang = Math.PI * 0.65 + (i / 7) * Math.PI * 0.85;
+          const spd = 120 + (i % 3) * 55;
+          const px = 665 + Math.cos(ang) * spd * dt;
+          const py = 330 + Math.sin(ang) * spd * dt - 80 * dt + 140 * dt * dt;
+          this.drawPcPart(ctx, px - 17, Math.min(360, py), i, view.tick);
+        }
+        if (dt < 0.7) {
+          this.drawOutlinedText(ctx, 'CRASH!', 650, 260, 32, 'center', '#facc15');
+        }
+      }
+
+      if (t >= 2.2 && t < 4.4) {
+        this.drawSpeechBubble(ctx, 205, 300, 'HEY! That altar boy stole my laptop!', 1, 'Joel');
+      } else if (t >= 4.8) {
+        this.drawSpeechBubble(ctx, 255, 298, 'It shattered everywhere! We have to recover every piece!', 1, 'Val');
+      }
+    } else {
+      // Iconic comic speech bubble exchange inside the Broken World!
+      ctx.save();
+      ctx.translate(290, 320);
+      this.drawHeroBody(ctx, false, t);
+      ctx.restore();
+
+      ctx.save();
+      ctx.translate(455, 320);
+      ctx.scale(-1, 1);
+      this.drawEndingWoman(ctx, false, false);
+      ctx.restore();
+
+      if (t < 10.6) {
+        this.drawSpeechBubble(
+          ctx,
+          460,
+          298,
+          'If he was an altar boy, why does everything look like this?',
+          -1,
+          'Val'
+        );
+      } else {
+        this.drawSpeechBubble(ctx, 295, 298, 'Let’s find out.', 1, 'Joel');
+      }
+    }
+
+    ctx.restore();
+
+    // Header & captions
+    ctx.textAlign = 'left';
+    ctx.font = '700 13px "Plus Jakarta Sans", system-ui, sans-serif';
+    ctx.fillStyle = '#38bdf8';
+    ctx.fillText('Broken World · Opening Scene', 22, 26);
+
+    let caption = '';
+    if (t < 2.2) caption = 'While Joel saved Val, one of the Cardinal’s altar boys swiped Joel’s PC!';
+    else if (t < 4.4) caption = 'He bolted through the hall with Joel’s priceless laptop…';
+    else if (t < 7.0) caption = 'BAM! He slammed into the wall — the PC shattered into glowing pieces!';
+    else if (t < 10.6) caption = 'Joel & Val stepped into a strange world of charts, servers, and trading bots.';
+    else caption = 'Val leads first — alternating with Joel every floor to recover every part!';
+
+    this.drawOutlinedText(ctx, caption, 400, 412, 17, 'center', '#ffffff');
+    ctx.font = '500 12px "Plus Jakarta Sans", system-ui, sans-serif';
+    ctx.textAlign = 'center';
+    ctx.fillStyle = 'rgba(255,255,255,0.68)';
+    ctx.fillText('Press Enter or click Skip intro to start immediately', 400, 434);
+  }
+
+  private drawBrokenEndingCutscene(ctx: CanvasRenderingContext2D, view: RenderContextState): void {
+    const t = view.endingTime;
+
+    this.drawBrokenBackdrop(ctx, t * 8, view.tick);
+    this.drawCheeringBalcony(ctx, 400, view.tick, t < 3.6);
+    this.drawSolid(ctx, 0, 380, 800, 70, undefined, false, 0, true);
+    this.drawAmbientMotes(ctx, false, view.tick, true);
+
+    // Letterbox bars
+    ctx.fillStyle = 'rgba(6, 12, 24, 0.78)';
+    ctx.fillRect(0, 0, CANVAS_WIDTH, 42);
+    ctx.fillRect(0, CANVAS_HEIGHT - 84, CANVAS_WIDTH, 84);
+
+    // Defeated TOOPSTEEP Spy lying busted on the right
+    ctx.save();
+    ctx.translate(615, 360);
+    ctx.rotate(1.42);
+    ctx.fillStyle = '#0f172a';
+    ctx.fillRect(-16, -24, 24, 48);
+    ctx.fillStyle = '#38bdf8';
+    ctx.fillRect(-12, -10, 16, 6);
+    ctx.restore();
+    this.drawOutlinedText(ctx, 'BUSTED!', 618, 326, 15, 'center', '#fb7185');
+
+    // Joel triumphantly in the center
+    ctx.save();
+    ctx.translate(390, 320);
+    this.drawHeroBody(ctx, false, t);
+    // Reassembled glowing laptop appears at 3.8s!
+    if (t >= 3.8) {
+      ctx.fillStyle = '#0f172a';
+      ctx.strokeStyle = '#4ade80';
+      ctx.lineWidth = 2.2;
+      ctx.fillRect(-14, 18, 28, 18);
+      ctx.strokeRect(-14, 18, 28, 18);
+      ctx.fillStyle = '#38bdf8';
+      ctx.fillRect(-10, 21, 20, 12);
+    }
+    ctx.restore();
+
+    // Shattered PC pieces spiraling back together into Joel's laptop!
+    if (t < 4.0) {
+      const pull = Math.max(0, 1 - t / 4.0);
+      for (let i = 0; i < 8; i++) {
+        const ang = (i / 8) * Math.PI * 2 + t * 2.5;
+        const rad = 20 + pull * 135;
+        this.drawPcPart(
+          ctx,
+          390 + Math.cos(ang) * rad - 17,
+          320 + Math.sin(ang) * rad * 0.65,
+          i,
+          view.tick
+        );
+      }
+    }
+
+    // Val + friends join Joel on the floor once PC is restored!
+    if (t >= 3.6) {
+      const slide = Math.min(1, (t - 3.6) / 1.4);
+      const valX = 280 + slide * 52;
+      ctx.save();
+      ctx.translate(valX, 320);
+      this.drawEndingWoman(ctx, false, false);
+      ctx.restore();
+
+      const crew = [
+        { x: 165, hair: '#4a3222', suit: '#233247', accent: '#38bdf8', glasses: true },
+        { x: 225, hair: '#8a3428', suit: '#1f2937', accent: '#22c55e' },
+        { x: 470, hair: '#201e26', suit: '#2b2433', accent: '#f59e0b' },
+        { x: 525, hair: '#1f1924', suit: '#1b2b34', accent: '#f43f5e', glasses: true },
+      ];
+      crew.forEach((c, idx) => {
+        const hop = Math.abs(Math.sin(view.tick * 0.14 + idx)) * 9;
+        ctx.save();
+        ctx.translate(c.x, 328 - hop);
+        ctx.scale(1.12, 1.12);
+        this.drawMiniFriend(ctx, c.hair, c.suit, c.accent, Boolean(c.glasses), view.tick + idx * 8);
+        ctx.restore();
+      });
+
+      // Celebratory confetti bursts!
+      for (let i = 0; i < 24; i++) {
+        const cx = (i * 41 + view.tick * 1.6) % 800;
+        const cy = 60 + ((i * 53 + view.tick * 2.1) % 300);
+        ctx.fillStyle = ['#38bdf8', '#4ade80', '#facc15', '#f43f5e', '#c084fc'][i % 5];
+        ctx.fillRect(cx, cy, 6, 4);
+      }
+
+      if (t >= 4.4 && t < 8.5) {
+        this.drawSpeechBubble(ctx, 340, 296, 'You beat TOOPSTEEP and saved the PC!', 1, 'Val');
+      } else if (t >= 8.5) {
+        this.drawSpeechBubble(ctx, 390, 296, 'Couldn’t have done it without you and the team!', 1, 'Joel');
+      }
+    }
+
+    ctx.textAlign = 'left';
+    ctx.font = '700 13px "Plus Jakarta Sans", system-ui, sans-serif';
+    ctx.fillStyle = '#4ade80';
+    ctx.fillText('Broken World · Grand Finale', 22, 26);
+
+    const caption =
+      t < 3.6
+        ? 'The TOOPSTEEP spy is busted! Joel’s shattered laptop pieces fly back together…'
+        : t < 8.4
+          ? 'Val and all the friends rush down from the balcony to cheer Joel on!'
+          : 'Best of Both Worlds — every world conquered together!';
+    this.drawOutlinedText(ctx, caption, 400, 412, 17, 'center', '#ffffff');
+    ctx.font = '500 12px "Plus Jakarta Sans", system-ui, sans-serif';
+    ctx.textAlign = 'center';
+    ctx.fillStyle = 'rgba(255,255,255,0.68)';
+    ctx.fillText('Press Enter or click Continue to proceed', 400, 434);
+  }
+
   private drawIntroCutscene(ctx: CanvasRenderingContext2D, view: RenderContextState): void {
     const world = view.introWorld || 'kitchen';
+    if (world === 'broken') {
+      this.drawBrokenIntroCutscene(ctx, view);
+      return;
+    }
     const isForbidden = world === 'forbidden';
     const t = view.introTime; // seconds elapsed in cutscene (0..10.5)
 
@@ -2596,13 +3748,13 @@ export class GameRenderer {
 
     let caption = '';
     if (!isForbidden) {
-      if (t < 1.9) caption = 'Joel and his beloved were cooking a classic Roman carbonara…';
-      else if (t < 5.2) caption = 'The chef reached for a carton of cream — she exploded!';
+      if (t < 1.9) caption = 'Joel and Val were cooking a classic Roman carbonara…';
+      else if (t < 5.2) caption = 'The chef reached for a carton of cream — Val exploded!';
       else if (t < 8.5) caption = 'The argument heated up until the furious chef lost his temper!';
       else if (t < 10.6) caption = '“JOEL! We have a problem! He took me to his kitchen!”';
-      else caption = 'Joel adjusts his suit and races to rescue her!';
+      else caption = 'Joel adjusts his suit and races to rescue Val!';
     } else {
-      if (t < 2.2) caption = 'Beneath the stained-glass arches, Joel and his love stole a moment…';
+      if (t < 2.2) caption = 'Beneath the stained-glass arches, Joel and Val stole a moment…';
       else if (t < 5.0) caption = '“STOP! You and Joel are doing things you must NOT do!”';
       else if (t < 7.6) caption = '“JOEL! We have a problem! The Cardinal took me away!”';
       else caption = 'Joel straightens his tie and storms into the Forbidden World!';
@@ -2621,7 +3773,12 @@ export class GameRenderer {
    * - Forbidden World (after defeating the Cardinal): Joel sweeps her into a dip and they KISS passionately.
    */
   private drawEndingCutscene(ctx: CanvasRenderingContext2D, view: RenderContextState): void {
-    const isForbidden = (view.endingWorld || 'kitchen') === 'forbidden';
+    const endWorld = view.endingWorld || 'kitchen';
+    if (endWorld === 'broken') {
+      this.drawBrokenEndingCutscene(ctx, view);
+      return;
+    }
+    const isForbidden = endWorld === 'forbidden';
     const t = view.endingTime;
 
     // Backdrop with slow romantic pan & cinematic zoom during climax
@@ -2911,14 +4068,14 @@ export class GameRenderer {
     let caption = '';
     if (!isForbidden) {
       if (t < 2.2) caption = 'The defeated Chef fled — his iron bars crumbled apart!';
-      else if (t < 4.2) caption = 'She spotted Joel and ran straight into his arms…';
-      else if (t < 7.8) caption = 'They reunited in a warm, joyful embrace!';
+      else if (t < 4.2) caption = 'Val spotted Joel and ran straight into his arms…';
+      else if (t < 7.8) caption = 'Joel and Val reunited in a warm, joyful embrace!';
       else caption = 'Wait… the convent next door was watching. Forbidden World awaits!';
     } else {
       if (t < 2.2) caption = 'The Cardinal retreated as the crimson hall opened wide!';
-      else if (t < 4.4) caption = 'Beneath the stained-glass light, Joel swept her close…';
-      else if (t < 8.4) caption = 'They shared a long, passionate kiss as rose petals fell around them.';
-      else caption = 'Best of Both Worlds — together forever!';
+      else if (t < 4.4) caption = 'Beneath the stained-glass light, Joel swept Val close…';
+      else if (t < 8.4) caption = 'Joel & Val shared a passionate kiss — then an altar boy spied Joel’s laptop!';
+      else caption = 'Broken World (21–30) awaits!';
     }
 
     this.drawOutlinedText(ctx, caption, 400, 412, 18, 'center', '#ffffff');
@@ -3063,10 +4220,10 @@ export class GameRenderer {
     ctx.globalAlpha = pulse;
     this.drawOutlinedText(
       ctx,
-      'Kitchen World (1–10)  ·  Forbidden World (11–20)',
+      'Kitchen (1–10)  ·  Forbidden (11–20)  ·  Broken (21–30)',
       400,
       334,
-      18,
+      17,
       'center',
       '#ffffff'
     );
@@ -3094,28 +4251,39 @@ export class GameRenderer {
     this.drawOutlinedText(ctx, `Tap to retry level ${lv + 1}`, 400, 254, 24, 'center');
   }
 
-  private drawWinOverlay(ctx: CanvasRenderingContext2D, world: 'kitchen' | 'forbidden'): void {
+  private drawWinOverlay(ctx: CanvasRenderingContext2D, world: WorldId): void {
     const isForbidden = world === 'forbidden';
+    const isBroken = world === 'broken';
     ctx.fillStyle = 'rgba(8, 6, 12, 0.72)';
     ctx.fillRect(40, 68, 720, 210);
-    ctx.strokeStyle = isForbidden ? 'rgba(255,100,130,0.45)' : 'rgba(255,220,120,0.45)';
+    ctx.strokeStyle = isBroken
+      ? 'rgba(56,189,248,0.55)'
+      : isForbidden
+        ? 'rgba(255,100,130,0.45)'
+        : 'rgba(255,220,120,0.45)';
     ctx.lineWidth = 2;
     ctx.strokeRect(40, 68, 720, 210);
 
     this.drawOutlinedText(
       ctx,
-      isForbidden ? 'Best of Both Worlds' : 'Kitchen World Cleared!',
+      isBroken
+        ? 'TOOPSTEEP Busted!'
+        : isForbidden
+          ? 'Forbidden World Cleared!'
+          : 'Kitchen World Cleared!',
       400,
       126,
       40,
       'center',
-      isForbidden ? '#ff99b8' : '#ffd97d'
+      isBroken ? '#7dd3fc' : isForbidden ? '#ff99b8' : '#ffd97d'
     );
     this.drawWrappedText(
       ctx,
-      isForbidden
-        ? 'The bells rang all night. The convent swears it was the wind.'
-        : 'Reunited in a warm embrace! No more cream in carbonara… now brave the Forbidden World.',
+      isBroken
+        ? 'Joel’s laptop is restored, Val and the whole team cheered from the balcony, and TOOPSTEEP is finished!'
+        : isForbidden
+          ? 'Joel & Val shared a passionate kiss… wait, an altar boy just stole Joel’s laptop! Enter Broken World.'
+          : 'Reunited in a warm embrace! No more cream in carbonara… now brave the Forbidden World.',
       188,
       23
     );

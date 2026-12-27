@@ -807,6 +807,7 @@ export class GameRenderer {
     ctx.textAlign = 'left';
     const items = [
       { t: 'TOOPSTEEP ▼ -12.4%', c: '#fb7185' },
+      { t: 'JOEL+VAL ▲ +99.9%', c: '#4ade80' },
       { t: 'CPU ▲ +4.2%', c: '#38bdf8' },
       { t: 'RAM ▲ +7.1%', c: '#4ade80' },
       { t: 'SPY ALERT !', c: '#facc15' },

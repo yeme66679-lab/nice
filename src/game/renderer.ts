@@ -2162,12 +2162,51 @@ export class GameRenderer {
     }
   }
 
+  private drawSkullIcon(ctx: CanvasRenderingContext2D, cx: number, cy: number, color: string): void {
+    ctx.save();
+    ctx.translate(cx, cy);
+    ctx.fillStyle = color;
+    ctx.strokeStyle = 'rgba(10, 8, 14, 0.72)';
+    ctx.lineWidth = 1.2;
+
+    // Rounded cranium
+    ctx.beginPath();
+    ctx.arc(0, -1, 5.6, Math.PI * 0.85, Math.PI * 0.15, false);
+    ctx.lineTo(3.6, 4.4);
+    ctx.quadraticCurveTo(3.6, 6, 2, 6);
+    ctx.lineTo(-2, 6);
+    ctx.quadraticCurveTo(-3.6, 6, -3.6, 4.4);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+
+    // Eye sockets & nose notch
+    ctx.fillStyle = '#1b1420';
+    ctx.beginPath();
+    ctx.arc(-2.1, -0.6, 1.55, 0, Math.PI * 2);
+    ctx.arc(2.1, -0.6, 1.55, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.beginPath();
+    ctx.moveTo(0, 1.1);
+    ctx.lineTo(-0.95, 2.7);
+    ctx.lineTo(0.95, 2.7);
+    ctx.closePath();
+    ctx.fill();
+
+    // Subtle teeth dividers
+    ctx.fillStyle = 'rgba(27, 20, 32, 0.75)';
+    ctx.fillRect(-1.5, 4.1, 0.9, 1.7);
+    ctx.fillRect(0.6, 4.1, 0.9, 1.7);
+    ctx.restore();
+  }
+
   private drawHud(ctx: CanvasRenderingContext2D, view: RenderContextState): void {
-    const grad = ctx.createLinearGradient(0, 0, 0, 76);
-    grad.addColorStop(0, 'rgba(10, 8, 14, 0.78)');
+    const grad = ctx.createLinearGradient(0, 0, 0, 84);
+    grad.addColorStop(0, 'rgba(10, 8, 14, 0.8)');
     grad.addColorStop(1, 'rgba(10, 8, 14, 0)');
     ctx.fillStyle = grad;
-    ctx.fillRect(0, 0, CANVAS_WIDTH, 76);
+    ctx.fillRect(0, 0, CANVAS_WIDTH, 84);
 
     const itemLabel = view.lv > 9 ? 'Contraband' : 'Lasagna';
     this.drawOutlinedText(
@@ -2195,28 +2234,6 @@ export class GameRenderer {
       ctx.fill();
     }
 
-    // Level Deaths bar under right HUD
-    const barW = 78;
-    const barX = 780 - barW;
-    const barY = 43;
-    const fillRatio = Math.min(1, view.levelDeaths / 10);
-    ctx.textAlign = 'right';
-    ctx.fillStyle = view.levelDeaths > 0 ? '#ff8fa3' : 'rgba(255,255,255,0.78)';
-    ctx.fillText(`Deaths ${view.levelDeaths}`, barX - 8, 52);
-    ctx.fillStyle = 'rgba(255,255,255,0.18)';
-    ctx.beginPath();
-    ctx.roundRect(barX, barY, barW, 9, 4.5);
-    ctx.fill();
-    if (view.levelDeaths > 0) {
-      const dg = ctx.createLinearGradient(barX, barY, barX + barW, barY);
-      dg.addColorStop(0, '#ff6b81');
-      dg.addColorStop(1, '#d90429');
-      ctx.fillStyle = dg;
-      ctx.beginPath();
-      ctx.roundRect(barX, barY, Math.max(8, barW * fillRatio), 9, 4.5);
-      ctx.fill();
-    }
-
     // Active level perk badge (even: Wine Shield, odd: Double Jump)
     if (view.state === 'play') {
       ctx.textAlign = 'left';
@@ -2229,14 +2246,83 @@ export class GameRenderer {
         ctx.fillText('2x Jump', 158, 52);
       }
     }
+
+    // Level progress percentage bar (centered beneath Level X/20)
+    const levelDef = LEVELS[view.lv];
+    const E = levelDef.end;
+    const startX = 40;
+    const span = Math.max(1, E - startX);
+    const rawPct =
+      view.state === 'clear' || view.state === 'ending' || view.state === 'win'
+        ? 1
+        : Math.max(0, Math.min(1, (view.player.x - startX) / span));
+    const pctNum = Math.round(rawPct * 100);
+    const progW = 148;
+    const progH = 10;
+    const progX = 310;
+    const progY = 42;
+    const isForbidden = view.lv > 9;
+
+    ctx.fillStyle = 'rgba(255,255,255,0.18)';
+    ctx.strokeStyle = 'rgba(255,255,255,0.26)';
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.roundRect(progX, progY, progW, progH, 5);
+    ctx.fill();
+    ctx.stroke();
+
+    if (rawPct > 0) {
+      const pg = ctx.createLinearGradient(progX, progY, progX + progW, progY);
+      if (isForbidden) {
+        pg.addColorStop(0, '#ff4d6d');
+        pg.addColorStop(1, '#ff99bb');
+      } else {
+        pg.addColorStop(0, '#f59e0b');
+        pg.addColorStop(1, '#ffe08a');
+      }
+      ctx.fillStyle = pg;
+      ctx.beginPath();
+      ctx.roundRect(progX, progY, Math.max(6, progW * rawPct), progH, 5);
+      ctx.fill();
+    }
+
+    // Checkpoint tick marks inside the progress bar
+    const cpRatios: { r: number; reached: boolean }[] = [
+      { r: Math.max(0, Math.min(1, (levelDef.cp - startX) / span)), reached: view.check },
+    ];
+    if (levelDef.cp2) {
+      cpRatios.push({
+        r: Math.max(0, Math.min(1, (levelDef.cp2 - startX) / span)),
+        reached: Boolean(view.check2),
+      });
+    }
+    for (const cp of cpRatios) {
+      const cx = progX + cp.r * progW;
+      ctx.fillStyle = cp.reached ? '#ffe08a' : 'rgba(255,255,255,0.58)';
+      ctx.fillRect(cx - 1, progY - 1, 2, progH + 2);
+    }
+
+    // Progress percentage readout beside bar
+    ctx.textAlign = 'left';
+    ctx.font = '700 12px "Plus Jakarta Sans", system-ui, sans-serif';
+    ctx.fillStyle = pctNum >= 100 ? '#ffe08a' : '#f7f4ef';
+    ctx.fillText(`${pctNum}%`, progX + progW + 8, 51);
+
+    // Compact skull icon + level death count under right HUD
+    const deathText = String(view.levelDeaths);
+    ctx.font = '700 14px "Plus Jakarta Sans", system-ui, sans-serif';
+    ctx.textAlign = 'right';
+    ctx.fillStyle = view.levelDeaths > 0 ? '#ff9db0' : '#ece8f0';
+    ctx.fillText(deathText, 780, 52);
+    const numW = ctx.measureText(deathText).width;
+    this.drawSkullIcon(ctx, 780 - numW - 14, 46, view.levelDeaths > 0 ? '#f8e6ea' : '#e6e2ea');
     ctx.restore();
 
-    const E = LEVELS[view.lv].end;
     const boss = view.enemies.find((e) => (e.f === 3 || e.f === 4) && !e.dead);
     if (view.state === 'play' && boss && Math.abs(view.player.x - boss.x) < 620) {
       const bw = 280;
       const bx = 400 - bw / 2;
-      const by = 62;
+      const by = 78;
       const pct = Math.max(0, boss.hp / boss.maxHp);
       ctx.fillStyle = 'rgba(12, 8, 18, 0.8)';
       ctx.beginPath();
@@ -2253,7 +2339,7 @@ export class GameRenderer {
         ctx,
         boss.f === 4 ? 'Cardinal — Guardian of the Forbidden' : 'The Chef — Cream Heretic',
         400,
-        56,
+        72,
         13,
         'center',
         '#ffe08a'

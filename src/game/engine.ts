@@ -154,6 +154,9 @@ export class LasagnaGameEngine {
   }
 
   public setKey(k: ControlKey, pressed: boolean): void {
+    if (pressed) {
+      this.audio.unlock();
+    }
     if (this.menuOpen && pressed) return;
     if (k === 'j' && pressed && !this.keys.j) {
       this.jumpBuffer = 9; // responsive ~150ms jump buffer
@@ -165,6 +168,7 @@ export class LasagnaGameEngine {
   }
 
   public shoot(): void {
+    this.audio.unlock();
     if (this.menuOpen || this.state !== 'play') return;
     if (this.fireCooldown > 0) return;
     if (this.ammo <= 0) {
@@ -196,6 +200,10 @@ export class LasagnaGameEngine {
   public clearKeys(): void {
     this.keys = {};
     this.jumpBuffer = 0;
+  }
+
+  public unlockAudio(): void {
+    this.audio.unlock();
   }
 
   public toggleMute(): boolean {
@@ -346,6 +354,7 @@ export class LasagnaGameEngine {
         return false;
       }
       this.clearPendingTimers();
+      this.audio.unlock();
       this.lv = d.lv;
       this.lives = Math.floor(d.lives);
       this.loadLevel();

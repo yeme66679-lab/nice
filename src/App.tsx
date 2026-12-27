@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { Maximize2, Minimize2, Volume2, VolumeX } from 'lucide-react';
+import { Maximize2, Minimize2, Skull, Volume2, VolumeX } from 'lucide-react';
 import { GameSnapshot } from './game/data';
 import { ControlKey, LasagnaGameEngine } from './game/engine';
 
@@ -85,12 +85,26 @@ export default function App() {
     };
     const onBlur = () => engine.clearKeys();
 
+    const unlockAudio = () => {
+      engine.unlockAudio();
+    };
+    const onVisibilityChange = () => {
+      if (!document.hidden) {
+        engine.unlockAudio();
+      }
+    };
+
     window.addEventListener('resize', syncSize);
     window.addEventListener('orientationchange', onOrientationChange);
     window.visualViewport?.addEventListener('resize', syncSize);
     window.addEventListener('keydown', onKeyDown);
     window.addEventListener('keyup', onKeyUp);
     window.addEventListener('blur', onBlur);
+    window.addEventListener('touchstart', unlockAudio, { passive: true });
+    window.addEventListener('touchend', unlockAudio, { passive: true });
+    window.addEventListener('pointerdown', unlockAudio, { passive: true });
+    window.addEventListener('click', unlockAudio, { passive: true });
+    document.addEventListener('visibilitychange', onVisibilityChange);
 
     return () => {
       window.removeEventListener('resize', syncSize);
@@ -99,6 +113,11 @@ export default function App() {
       window.removeEventListener('keydown', onKeyDown);
       window.removeEventListener('keyup', onKeyUp);
       window.removeEventListener('blur', onBlur);
+      window.removeEventListener('touchstart', unlockAudio);
+      window.removeEventListener('touchend', unlockAudio);
+      window.removeEventListener('pointerdown', unlockAudio);
+      window.removeEventListener('click', unlockAudio);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
       engine.dispose();
       engineRef.current = null;
     };
@@ -222,20 +241,20 @@ export default function App() {
           : 'flex items-stretch justify-between gap-3 pt-1'
       }
     >
-      {/* Left side: BIG comfortable side-by-side Left / Right buttons */}
+      {/* Left side: BIG thumb-friendly side-by-side Left / Right buttons */}
       <div
-        className={`pointer-events-auto grid grid-cols-2 gap-2 ${
-          overlayMode ? 'w-[168px] sm:w-[210px]' : 'flex-[1.35]'
+        className={`pointer-events-auto grid grid-cols-2 gap-2.5 ${
+          overlayMode ? 'w-[196px] sm:w-[224px]' : 'flex-[1.35]'
         }`}
       >
         <button
           type="button"
           aria-label="Left"
           {...bindTouchKey('l')}
-          className={`flex items-center justify-center rounded-xl border font-bold text-3xl sm:text-4xl transition-colors touch-none cursor-pointer ${
+          className={`flex items-center justify-center rounded-2xl border font-bold transition-colors touch-none cursor-pointer ${
             overlayMode
-              ? 'min-h-[68px] border-white/25 bg-[#141218]/65 backdrop-blur-sm active:bg-[#f3f1ee] active:text-[#141218]'
-              : 'min-h-[82px] sm:min-h-[90px] border-white/20 bg-white/[0.06] hover:bg-white/[0.12] active:bg-[#f3f1ee] active:text-[#141218]'
+              ? 'min-h-[86px] sm:min-h-[76px] text-4xl border-white/30 bg-[#141218]/72 backdrop-blur-sm active:bg-[#f3f1ee] active:text-[#141218]'
+              : 'min-h-[116px] sm:min-h-[88px] text-5xl sm:text-4xl border-white/25 bg-white/[0.08] hover:bg-white/[0.14] active:bg-[#f3f1ee] active:text-[#141218]'
           }`}
         >
           ◀
@@ -244,29 +263,29 @@ export default function App() {
           type="button"
           aria-label="Right"
           {...bindTouchKey('r')}
-          className={`flex items-center justify-center rounded-xl border font-bold text-3xl sm:text-4xl transition-colors touch-none cursor-pointer ${
+          className={`flex items-center justify-center rounded-2xl border font-bold transition-colors touch-none cursor-pointer ${
             overlayMode
-              ? 'min-h-[68px] border-white/25 bg-[#141218]/65 backdrop-blur-sm active:bg-[#f3f1ee] active:text-[#141218]'
-              : 'min-h-[82px] sm:min-h-[90px] border-white/20 bg-white/[0.06] hover:bg-white/[0.12] active:bg-[#f3f1ee] active:text-[#141218]'
+              ? 'min-h-[86px] sm:min-h-[76px] text-4xl border-white/30 bg-[#141218]/72 backdrop-blur-sm active:bg-[#f3f1ee] active:text-[#141218]'
+              : 'min-h-[116px] sm:min-h-[88px] text-5xl sm:text-4xl border-white/25 bg-white/[0.08] hover:bg-white/[0.14] active:bg-[#f3f1ee] active:text-[#141218]'
           }`}
         >
           ▶
         </button>
       </div>
 
-      {/* Right side: Jump on top, Shoot directly below Jump */}
+      {/* Right side: BIG Jump on top, BIG Shoot directly below Jump */}
       <div
-        className={`pointer-events-auto flex flex-col gap-1.5 ${
-          overlayMode ? 'w-[138px] sm:w-[172px]' : 'flex-1 max-w-[300px]'
+        className={`pointer-events-auto flex flex-col gap-2 ${
+          overlayMode ? 'w-[156px] sm:w-[186px]' : 'flex-1 max-w-[320px]'
         }`}
       >
         <button
           type="button"
           {...bindTouchKey('j')}
-          className={`w-full rounded-xl border font-semibold text-lg sm:text-xl transition-colors touch-none cursor-pointer ${
+          className={`w-full rounded-2xl border font-bold transition-colors touch-none cursor-pointer ${
             overlayMode
-              ? 'min-h-[48px] border-white/30 bg-[#141218]/70 backdrop-blur-sm active:bg-[#f3f1ee] active:text-[#141218]'
-              : 'min-h-[48px] sm:min-h-[52px] border-white/25 bg-white/[0.09] hover:bg-white/[0.16] active:bg-[#f3f1ee] active:text-[#141218]'
+              ? 'min-h-[62px] sm:min-h-[54px] text-xl border-white/30 bg-[#141218]/74 backdrop-blur-sm active:bg-[#f3f1ee] active:text-[#141218]'
+              : 'min-h-[64px] sm:min-h-[52px] text-2xl sm:text-xl border-white/28 bg-white/[0.11] hover:bg-white/[0.18] active:bg-[#f3f1ee] active:text-[#141218]'
           }`}
         >
           Jump
@@ -277,16 +296,16 @@ export default function App() {
             e.preventDefault();
             engineRef.current?.shoot();
           }}
-          className={`w-full rounded-xl border font-semibold text-sm sm:text-base transition-colors touch-none cursor-pointer flex items-center justify-center gap-1.5 ${
-            overlayMode ? 'min-h-[38px] backdrop-blur-sm' : 'min-h-[38px] sm:min-h-[42px]'
+          className={`w-full rounded-2xl border font-bold transition-colors touch-none cursor-pointer flex items-center justify-center gap-2 ${
+            overlayMode ? 'min-h-[50px] sm:min-h-[44px] text-base backdrop-blur-sm' : 'min-h-[52px] sm:min-h-[42px] text-lg sm:text-base'
           } ${
             snapshot.ammo > 0
-              ? 'border-[#ffd452]/60 bg-[#ffd452]/20 hover:bg-[#ffd452]/28 active:bg-[#ffd452] active:text-[#141218] text-[#fff0bf]'
-              : 'border-white/12 bg-white/[0.04] text-[#9b95a6]'
+              ? 'border-[#ffd452]/65 bg-[#ffd452]/22 hover:bg-[#ffd452]/30 active:bg-[#ffd452] active:text-[#141218] text-[#fff0bf]'
+              : 'border-white/15 bg-white/[0.05] text-[#9b95a6]'
           }`}
         >
           <span>Shoot</span>
-          <span className="text-xs font-medium opacity-90 tabular-nums">
+          <span className="text-sm font-semibold opacity-95 tabular-nums">
             {snapshot.ammo}/{snapshot.maxAmmo}
           </span>
         </button>
@@ -306,14 +325,14 @@ export default function App() {
       <button
         type="button"
         onClick={() => handleStartWorld('kitchen')}
-        className="min-w-[200px] min-h-[48px] px-5 py-3 rounded-lg border border-[#ffe08a]/75 bg-[#2b1f14]/92 hover:bg-[#3f2c1a] active:bg-[#523920] text-[#fff4d1] font-semibold text-sm sm:text-base shadow-lg transition-colors cursor-pointer touch-manipulation whitespace-nowrap"
+        className="min-w-[200px] min-h-[58px] sm:min-h-[48px] px-5 py-3 rounded-xl border border-[#ffe08a]/75 bg-[#2b1f14]/92 hover:bg-[#3f2c1a] active:bg-[#523920] text-[#fff4d1] font-bold sm:font-semibold text-base shadow-lg transition-colors cursor-pointer touch-manipulation whitespace-nowrap"
       >
         Kitchen World · 1–10
       </button>
       <button
         type="button"
         onClick={() => handleStartWorld('forbidden')}
-        className="min-w-[200px] min-h-[48px] px-5 py-3 rounded-lg border border-[#ff4d63]/80 bg-[#3d0a12]/94 hover:bg-[#5c101b] active:bg-[#781523] text-[#ffe8ec] font-semibold text-sm sm:text-base shadow-lg transition-colors cursor-pointer touch-manipulation whitespace-nowrap"
+        className="min-w-[200px] min-h-[58px] sm:min-h-[48px] px-5 py-3 rounded-xl border border-[#ff4d63]/80 bg-[#3d0a12]/94 hover:bg-[#5c101b] active:bg-[#781523] text-[#ffe8ec] font-bold sm:font-semibold text-base shadow-lg transition-colors cursor-pointer touch-manipulation whitespace-nowrap"
       >
         Forbidden World · 11–20
       </button>
@@ -325,14 +344,14 @@ export default function App() {
       className={
         fitScreen
           ? 'fixed inset-0 z-40 bg-[#0b0910] text-[#f3f1ee] flex flex-col items-center justify-center overflow-hidden select-none'
-          : 'min-h-[100dvh] bg-[#141218] text-[#f3f1ee] flex flex-col items-center px-3 sm:px-6 py-3 sm:py-5 select-none'
+          : 'min-h-[100dvh] bg-[#141218] text-[#f3f1ee] flex flex-col items-center justify-center sm:justify-start px-3 sm:px-6 py-4 sm:py-5 select-none'
       }
     >
       <div
         className={
           fitScreen
             ? 'relative w-full h-full flex items-center justify-center'
-            : 'w-full max-w-[920px] flex flex-col gap-2.5 sm:gap-3'
+            : 'w-full max-w-[920px] flex flex-col gap-3'
         }
       >
         {/* Clean single-row header (hidden inside Fit-to-Screen mode) */}
@@ -529,7 +548,11 @@ export default function App() {
               <span className={snapshot.wineShield ? 'text-[#ff99bb]' : 'text-[#ffe08a]'}>
                 {perkLabel}
               </span>{' '}
-              · Deaths {snapshot.levelDeaths}
+              ·{' '}
+              <span className="inline-flex items-center gap-1 align-middle" aria-label={`Deaths ${snapshot.levelDeaths}`}>
+                <Skull className="w-3.5 h-3.5 inline text-[#e6dde6]" aria-hidden="true" />
+                {snapshot.levelDeaths}
+              </span>
             </p>
           </div>
         )}

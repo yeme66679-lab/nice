@@ -104,6 +104,7 @@ export class GameAudio {
   private muted = false;
   private getLevel: () => number;
   private lastStepTime = 0;
+  private unlocked = false;
 
   constructor(getLevel: () => number) {
     this.getLevel = getLevel;
@@ -113,21 +114,72 @@ export class GameAudio {
     return this.muted;
   }
 
+  private enablePlaybackSession(): void {
+    try {
+      const nav = navigator as unknown as { audioSession?: { type: string } };
+      if (nav.audioSession && nav.audioSession.type !== 'playback') {
+        nav.audioSession.type = 'playback';
+      }
+    } catch {
+      // Ignore on browsers without AudioSession API
+    }
+  }
+
+  private playSilentUnlockBuffer(ac: AudioContext): void {
+    try {
+      const buf = ac.createBuffer(1, 1, ac.sampleRate || 22050);
+      const src = ac.createBufferSource();
+      src.buffer = buf;
+      src.connect(ac.destination);
+      src.start(0);
+    } catch {
+      // Ignore unlock buffer errors
+    }
+  }
+
+  public unlock(): void {
+    if (this.muted) return;
+    this.enablePlaybackSession();
+    if (!this.ac) {
+      this.start();
+    }
+    const ac = this.ac;
+    if (!ac) return;
+
+    const state = ac.state as string;
+    if (state === 'suspended' || state === 'interrupted') {
+      void ac.resume().catch(() => {});
+    }
+    if (!this.unlocked) {
+      this.playSilentUnlockBuffer(ac);
+      if (ac.state === 'running') {
+        this.unlocked = true;
+      }
+    }
+  }
+
   public toggleMute(): boolean {
     this.muted = !this.muted;
-    if (this.musicBus && this.ac) {
-      this.musicBus.gain.setTargetAtTime(this.muted ? 0 : 0.72, this.ac.currentTime, 0.06);
-    }
     if (!this.muted) {
+      this.unlocked = false;
       this.start();
+      this.unlock();
+    }
+    if (this.musicBus && this.ac) {
+      this.musicBus.gain.setTargetAtTime(this.muted ? 0 : 1.0, this.ac.currentTime, 0.06);
     }
     return this.muted;
   }
 
   public start(): void {
+    this.enablePlaybackSession();
     if (this.ac) {
-      if (this.ac.state === 'suspended') {
-        void this.ac.resume();
+      const state = this.ac.state as string;
+      if (state === 'suspended' || state === 'interrupted') {
+        void this.ac.resume().catch(() => {});
+      }
+      if (!this.unlocked) {
+        this.playSilentUnlockBuffer(this.ac);
       }
       return;
     }
@@ -140,15 +192,24 @@ export class GameAudio {
     const ac = new AudioCtx();
     this.ac = ac;
 
-    // Master output bus with gentle limiter-like gain ceiling
+    // Gentle compressor so boosted mobile levels stay warm and clear without clipping
+    const comp = ac.createDynamicsCompressor();
+    comp.threshold.value = -18;
+    comp.knee.value = 18;
+    comp.ratio.value = 3.5;
+    comp.attack.value = 0.01;
+    comp.release.value = 0.18;
+    comp.connect(ac.destination);
+
+    // Master output bus
     const master = ac.createGain();
-    master.gain.value = 0.85;
-    master.connect(ac.destination);
+    master.gain.value = 0.95;
+    master.connect(comp);
     this.masterGain = master;
 
     // Separate music bus so muting smoothly fades background music
     const musicBus = ac.createGain();
-    musicBus.gain.value = this.muted ? 0 : 0.72;
+    musicBus.gain.value = this.muted ? 0 : 1.0;
     musicBus.connect(master);
     this.musicBus = musicBus;
 
@@ -157,9 +218,9 @@ export class GameAudio {
     delay.delayTime.value = 0.34;
     const delayFilter = ac.createBiquadFilter();
     delayFilter.type = 'lowpass';
-    delayFilter.frequency.value = 1400;
+    delayFilter.frequency.value = 1550;
     const delayFb = ac.createGain();
-    delayFb.gain.value = 0.32;
+    delayFb.gain.value = 0.3;
     const delayWet = ac.createGain();
     delayWet.gain.value = 0.24;
 
@@ -180,6 +241,18 @@ export class GameAudio {
       data[i] = Math.random() * 2 - 1;
     }
     this.noiseBuffer = buf;
+
+    ac.onstatechange = () => {
+      if (ac.state === 'running') {
+        this.unlocked = true;
+      }
+    };
+
+    const state = ac.state as string;
+    if (state === 'suspended' || state === 'interrupted') {
+      void ac.resume().catch(() => {});
+    }
+    this.playSilentUnlockBuffer(ac);
 
     this.lastStepTime = performance.now();
     this.scheduleNextTick();
@@ -206,17 +279,19 @@ export class GameAudio {
     const interval = baseMs + swingMs;
 
     this.timer = window.setTimeout(() => {
-      if (!document.hidden && !this.muted && this.ac && this.ac.state === 'running') {
-        const now = performance.now();
-        if (now - this.lastStepTime < 1200) {
-          if (mode === 'convent') {
-            this.playConventStep(this.stepIndex % 64);
-          } else {
-            this.playKitchenStep(this.stepIndex % 64);
+      if (!document.hidden && !this.muted && this.ac) {
+        if (this.ac.state === 'running') {
+          const now = performance.now();
+          if (now - this.lastStepTime < 1500) {
+            if (mode === 'convent') {
+              this.playConventStep(this.stepIndex % 64);
+            } else {
+              this.playKitchenStep(this.stepIndex % 64);
+            }
           }
+          this.lastStepTime = now;
+          this.stepIndex = (this.stepIndex + 1) % 64;
         }
-        this.lastStepTime = now;
-        this.stepIndex = (this.stepIndex + 1) % 64;
       }
       this.scheduleNextTick();
     }, interval);
@@ -226,7 +301,7 @@ export class GameAudio {
     const ac = this.ac;
     const bus = this.musicBus;
     if (!ac || !bus) return;
-    const t = ac.currentTime;
+    const t = ac.currentTime + 0.015;
     const bar = Math.floor(step / 8);
     const beatInBar = step % 8;
     const chord = KITCHEN_CHORDS[bar];
@@ -234,30 +309,31 @@ export class GameAudio {
     // Gentle acoustic guitar/mandolin chord chop on beats 2 & 6 (light Mediterranean bounce)
     if (beatInBar === 2 || beatInBar === 6) {
       for (const note of chord.slice(1, 4)) {
-        this.playPluck(midiToHz(note + 12), t, 0.2, 0.032, 2200, true);
+        this.playPluck(midiToHz(note + 12), t, 0.2, 0.085, 2600, true);
       }
     }
 
     // Light mandolin arpeggio sparkle on step 4 occasionally for variation
     if (beatInBar === 0) {
-      this.playPluck(midiToHz(chord[1] + 12), t, 0.32, 0.034, 1800, true);
+      this.playPluck(midiToHz(chord[1] + 12), t, 0.32, 0.09, 2200, true);
     }
 
     // Cheerful lead melody (varied 8-bar Italian cafe theme)
     const lead = KITCHEN_LEAD[step];
     if (lead !== null) {
-      this.playPluck(midiToHz(lead), t, 0.28, 0.068, 2800, true);
+      this.playPluck(midiToHz(lead), t, 0.28, 0.16, 3200, true);
     }
 
-    // Warm upright bass
+    // Warm upright bass (with mid-range harmonic presence for phone speakers)
     const bass = KITCHEN_BASS[step];
     if (bass !== null) {
-      this.playTone(midiToHz(bass), t, 0.36, 'triangle', 0.14, 480, false);
+      this.playTone(midiToHz(bass), t, 0.36, 'triangle', 0.22, 680, false);
+      this.playTone(midiToHz(bass + 12), t, 0.26, 'sine', 0.08, 900, false);
     }
 
     // Subtle soft brush shaker on off-beats
     if (beatInBar % 2 === 1) {
-      this.playBrush(t, 0.016, 4800);
+      this.playBrush(t, 0.045, 4200);
     }
   }
 
@@ -265,7 +341,7 @@ export class GameAudio {
     const ac = this.ac;
     const bus = this.musicBus;
     if (!ac || !bus) return;
-    const t = ac.currentTime;
+    const t = ac.currentTime + 0.015;
     const bar = Math.floor(step / 8);
     const beatInBar = step % 8;
     const chord = CONVENT_CHORDS[bar];
@@ -274,30 +350,31 @@ export class GameAudio {
     if (beatInBar === 0) {
       chord.forEach((m, idx) => {
         const startAt = t + idx * 0.045;
-        this.playPad(midiToHz(m), startAt, 1.85, 0.028);
+        this.playPad(midiToHz(m), startAt, 1.85, 0.075);
       });
     }
 
     // Gentle mid-bar shimmer note (low-volume romantic harmonic)
     if (beatInBar === 4) {
-      this.playPad(midiToHz(chord[chord.length - 1] + 12), t, 0.95, 0.016);
+      this.playPad(midiToHz(chord[chord.length - 1] + 12), t, 0.95, 0.045);
     }
 
-    // Deep velvety cello/upright bass line
+    // Deep velvety cello/upright bass line (+ subtle upper octave warmth for small speakers)
     const bass = CONVENT_BASS[step];
     if (bass !== null) {
-      this.playBassGlide(midiToHz(bass), t, 1.05, 0.14);
+      this.playBassGlide(midiToHz(bass), t, 1.05, 0.22);
+      this.playBassGlide(midiToHz(bass + 12), t, 0.85, 0.07);
     }
 
     // Breathy, unhurried, sensual melody with soft attack & lush echo tail
     const lead = CONVENT_LEAD[step];
     if (lead !== null) {
-      this.playVelvetLead(midiToHz(lead), t, 0.72, 0.064);
+      this.playVelvetLead(midiToHz(lead), t, 0.72, 0.16);
     }
 
     // Silky whispered jazz brush on beats 2 & 6
     if (beatInBar === 2 || beatInBar === 6) {
-      this.playBrush(t, 0.014, 3200);
+      this.playBrush(t, 0.04, 3000);
     }
   }
 
